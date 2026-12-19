@@ -1,0 +1,9 @@
+.{
+    .fingerprint = 0x4d694a727357b3a6,
+    .name = "qbz",
+    .version = "0.6.0",
+    .paths = .{""},
+    .dependencies = .{
+        .dvui = .{ .path = "vendor/dvui" },
+    },
+}
