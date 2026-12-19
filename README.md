@@ -12,6 +12,22 @@ interpreter (bytecode VM planned).
 
 ## Quick start
 
+A complete **Rust implementation with an egui GUI** lives in
+[`rust/`](rust/) — same language, same examples, same standard library,
+native egui rendering on desktop platforms:
+
+```bash
+cd rust
+cargo build --release          # rust/target/release/qbz
+cargo test                     # 25 language tests
+./run_tests.sh                 # unit tests + every example
+```
+
+On machines without a display (or with `QBZ_CONSOLE=1`) GUI forms fall
+back to the console form runtime, which is what the test suite uses.
+The original Zig implementation below is kept in `src/` for reference.
+
+
 ```bash
 zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/qbz run examples/hello.bas
