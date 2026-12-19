@@ -1,0 +1,1174 @@
+const std = @import("std");
+const ast = @import("ast.zig");
+const value = @import("value.zig");
+const lexer_mod = @import("lexer.zig");
+const parser_mod = @import("parser.zig");
+const builtins = @import("runtime/builtins.zig");
+const console = @import("runtime/console.zig");
+const json = @import("runtime/json.zig");
+
+pub const Value = value.Value;
+pub const ListVal = value.ListVal;
+pub const DictVal = value.DictVal;
+pub const Instance = value.Instance;
+
+pub const Scope = struct {
+    vars: std.StringHashMap(Value),
+    consts: std.StringHashMap(void),
+    parent: ?*Scope,
+
+    pub fn create(alloc: std.mem.Allocator, parent: ?*Scope) !*Scope {
+        const s = try alloc.create(Scope);
+        s.* = .{
+            .vars = std.StringHashMap(Value).init(alloc),
+            .consts = std.StringHashMap(void).init(alloc),
+            .parent = parent,
+        };
+        return s;
+    }
+
+    pub fn get(self: *Scope, name: []const u8) ?Value {
+        var cur: ?*Scope = self;
+        while (cur) |sc| {
+            if (sc.vars.get(name)) |v| return v;
+            cur = sc.parent;
+        }
+        return null;
+    }
+
+    pub fn setExisting(self: *Scope, name: []const u8, v: Value) bool {
+        var cur: ?*Scope = self;
+        while (cur) |sc| {
+            if (sc.vars.getPtr(name)) |slot| {
+                slot.* = v;
+                return true;
+            }
+            cur = sc.parent;
+        }
+        return false;
+    }
+
+    pub fn declare(self: *Scope, name: []const u8, v: Value) !void {
+        try self.vars.put(name, v);
+    }
+
+    pub fn isConst(self: *Scope, name: []const u8) bool {
+        var cur: ?*Scope = self;
+        while (cur) |sc| {
+            if (sc.consts.contains(name)) return true;
+            cur = sc.parent;
+        }
+        return false;
+    }
+};
+
+pub const Interp = struct {
+    alloc: std.mem.Allocator,
+    out: std.fs.File.Writer,
+    stdin: std.fs.File.Reader,
+    funcs: std.StringHashMap(*const ast.FuncDef),
+    classes: std.StringHashMap(*const ast.ClassDef),
+    modules: std.StringHashMap(*const ast.ModuleDef),
+    globals: *Scope,
+    ret_slot: ?Value = null,
+    depth: usize = 0,
+    err_msg: []const u8 = "unknown error",
+    err_line: u32 = 0,
+    prng: std.Random.DefaultPrng,
+    color_fg: ?u8 = null,
+    color_bg: ?u8 = null,
+    start_ns: i128,
+    gui_noted: bool = false,
+    self_obj: ?*Instance = null,
+    self_class: ?*const ast.ClassDef = null,
+    out_buf: ?*std.ArrayList(u8) = null,
+    var env_overlay: ?std.StringHashMap([]const u8) = null;
+
+    pub fn init(alloc: std.mem.Allocator) !Interp {
+        const globals = try Scope.create(alloc, null);
+        const seed: u64 = @bitCast(@as(i64, @truncate(std.time.nanoTimestamp())));
+        return .{
+            .alloc = alloc,
+            .out = std.io.getStdOut().writer(),
+            .stdin = std.io.getStdIn().reader(),
+            .funcs = std.StringHashMap(*const ast.FuncDef).init(alloc),
+            .classes = std.StringHashMap(*const ast.ClassDef).init(alloc),
+            .modules = std.StringHashMap(*const ast.ModuleDef).init(alloc),
+            .globals = globals,
+            .prng = std.Random.DefaultPrng.init(seed),
+            .start_ns = std.time.nanoTimestamp(),
+        };
+    }
+
+    pub fn run(self: *Interp, program: []const ast.Stmt) anyerror!void {
+        for (program) |s| {
+            switch (s) {
+                .func_def => |f| try self.funcs.put(f.name, f),
+                .class_def => |c| try self.classes.put(c.name, c),
+                .module_def => |m| try self.modules.put(m.name, m),
+                else => {},
+            }
+        }
+        self.execStmts(program, self.globals) catch |e| switch (e) {
+            error.QBZ => return error.QBZ,
+            error.ReturnSignal => return,
+            else => return e,
+        };
+    }
+
+    pub fn writeOut(self: *Interp, bytes: []const u8) !void {
+        if (self.out_buf) |buf| {
+            try buf.appendSlice(bytes);
+            return;
+        }
+        self.out.writeAll(bytes) catch return error.WriteFailed;
+    }
+
+    pub fn throwErr(self: *Interp, msg: []const u8, line: u32) anyerror {
+        self.err_msg = msg;
+        self.err_line = line;
+        return error.QBZ;
+    }
+
+    // ---------- statement execution ----------
+
+    pub fn execStmts(self: *Interp, stmts: []const ast.Stmt, scope: *Scope) anyerror!void {
+        for (stmts) |s| try self.execStmt(s, scope);
+    }
+
+    fn execStmt(self: *Interp, s: ast.Stmt, scope: *Scope) anyerror!void {
+        switch (s) {
+            .dim => |d| try self.execDecl(d, scope, false),
+            .let_stmt => |d| try self.execDecl(d, scope, false),
+            .const_stmt => |d| try self.execDecl(d, scope, true),
+            .assign => |a| try self.assignTo(a.target, a.value, scope, a.line),
+            .if_stmt => |stmt| {
+                for (stmt.clauses) |clause| {
+                    const c = try self.eval(clause.cond, scope);
+                    if (try self.truthy(c)) {
+                        try self.execStmts(clause.body, scope);
+                        return;
+                    }
+                }
+                if (stmt.else_body) |eb| try self.execStmts(eb, scope);
+            },
+            .select => |stmt| {
+                const subject = try self.eval(stmt.subject, scope);
+                for (stmt.cases) |case| {
+                    var matched = false;
+                    for (case.values) |cv| {
+                        const lo = try self.eval(cv.lo, scope);
+                        if (cv.hi) |hi_e| {
+                            const hi = try self.eval(hi_e, scope);
+                            matched = valueInRange(subject, lo, hi);
+                        } else {
+                            matched = subject.equals(lo);
+                        }
+                        if (matched) break;
+                    }
+                    if (matched) {
+                        try self.execStmts(case.body, scope);
+                        return;
+                    }
+                }
+                if (stmt.else_body) |eb| try self.execStmts(eb, scope);
+            },
+            .for_stmt => |f| {
+                var cur = try self.eval(f.from, scope);
+                if (!cur.isNumber()) return self.throwErr("FOR loop bounds must be numbers", f.line);
+                const target = try self.eval(f.to, scope);
+                if (!target.isNumber()) return self.throwErr("FOR loop bounds must be numbers", f.line);
+                var step: Value = .{ .integer = 1 };
+                if (f.step) |se| {
+                    step = try self.eval(se, scope);
+                    if (!step.isNumber()) return self.throwErr("STEP must be a number", f.line);
+                }
+                loop: while (true) {
+                    try scope.declare(f.var_name, cur);
+                    const done = if (step.asFloat() >= 0)
+                        cur.asFloat() > target.asFloat()
+                    else
+                        cur.asFloat() < target.asFloat();
+                    if (done) break;
+                    self.execStmts(f.body, scope) catch |e| switch (e) {
+                        error.ExitFor => break :loop,
+                        else => return e,
+                    };
+                    cur = addValues(cur, step);
+                }
+            },
+            .for_each => |fe| {
+                const iterable = try self.eval(fe.iterable, scope);
+                switch (iterable) {
+                    .list => |l| {
+                        const items = try self.alloc.dupe(Value, l.items.items);
+                        loop: for (items) |item| {
+                            try scope.declare(fe.var_name, item);
+                            self.execStmts(fe.body, scope) catch |e| switch (e) {
+                                error.ExitFor => break :loop,
+                                else => return e,
+                            };
+                        }
+                    },
+                    .dict => |d| {
+                        const keys = try self.alloc.dupe([]const u8, d.map.keys());
+                        loop: for (keys) |k| {
+                            try scope.declare(fe.var_name, .{ .string = k });
+                            self.execStmts(fe.body, scope) catch |e| switch (e) {
+                                error.ExitFor => break :loop,
+                                else => return e,
+                            };
+                        }
+                    },
+                    else => return self.throwErr("FOR EACH requires a LIST or DICT", fe.line),
+                }
+            },
+            .while_stmt => |w| {
+                outer: while (true) {
+                    const c = try self.eval(w.cond, scope);
+                    if (!try self.truthy(c)) break;
+                    self.execStmts(w.body, scope) catch |e| switch (e) {
+                        error.ExitWhile => break :outer,
+                        else => return e,
+                    };
+                }
+            },
+            .do_while => |d| {
+                outer: while (true) {
+                    const c = try self.eval(d.cond, scope);
+                    if (!try self.truthy(c)) break;
+                    self.execStmts(d.body, scope) catch |e| switch (e) {
+                        error.ExitDo => break :outer,
+                        else => return e,
+                    };
+                }
+            },
+            .do_loop => |d| {
+                outer: while (true) {
+                    self.execStmts(d.body, scope) catch |e| switch (e) {
+                        error.ExitDo => break :outer,
+                        else => return e,
+                    };
+                }
+            },
+            .exit => |k| return switch (k) {
+                .for_loop => error.ExitFor,
+                .while_loop => error.ExitWhile,
+                .do_loop => error.ExitDo,
+            },
+            .func_def => |f| try self.funcs.put(f.name, f),
+            .class_def => |c| try self.classes.put(c.name, c),
+            .module_def => |m| try self.modules.put(m.name, m),
+            .return_stmt => |maybe| {
+                if (maybe) |e| {
+                    self.ret_slot = try self.eval(e, scope);
+                } else {
+                    self.ret_slot = null;
+                }
+                return error.ReturnSignal;
+            },
+            .print_stmt => |p| {
+                for (p.parts) |part| {
+                    const v = try self.eval(part, scope);
+                    const text = try self.formatValue(v);
+                    try self.writeOut(text);
+                }
+                if (p.newline) try self.writeOut("\n");
+            },
+            .input_stmt => |inp| {
+                if (inp.prompt) |pe| {
+                    const v = try self.eval(pe, scope);
+                    const text = try self.formatValue(v);
+                    try self.writeOut(text);
+                }
+                const line = self.stdin.readUntilDelimiterOrEofAlloc(self.alloc, '\n', 1 << 20) catch null;
+                const raw = line orelse "";
+                const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+                const parsed = parseInputValue(trimmed);
+                if (!scope.setExisting(inp.var_name, parsed)) {
+                    try scope.declare(inp.var_name, parsed);
+                }
+            },
+            .cls_stmt => self.out.writeAll(console.clear_sequence) catch return error.WriteFailed,
+            .locate_stmt => |loc| {
+                const row = try self.eval(loc.row, scope);
+                const col = try self.eval(loc.col, scope);
+                if (!row.isNumber() or !col.isNumber())
+                    return self.throwErr("LOCATE requires numeric row and column", 0);
+                var buf: [64]u8 = undefined;
+                const r: u32 = @intFromFloat(@max(1, row.asFloat()));
+                const c2: u32 = @intFromFloat(@max(1, col.asFloat()));
+                const seq = std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ r, c2 }) catch "";
+                try self.writeOut(seq);
+            },
+            .color_stmt => |c| try self.execColor(c.fg, c.bg, c.reset, scope),
+            .try_stmt => |t| {
+                self.execStmts(t.body, scope) catch |e| switch (e) {
+                    error.QBZ => {
+                        const err_scope = try Scope.create(self.alloc, scope);
+                        const d = try DictVal.create(self.alloc);
+                        try d.map.put("message", .{ .string = self.err_msg });
+                        try d.map.put("category", .{ .string = "runtime" });
+                        try d.map.put("line", .{ .integer = @intCast(self.err_line) });
+                        try err_scope.declare(t.catch_var, .{ .dict = d });
+                        try self.execStmts(t.catch_body, err_scope);
+                    },
+                    else => return e,
+                };
+            },
+            .include_stmt => {},
+            .shell_stmt => |sh| {
+                const v = try self.eval(sh.cmd, scope);
+                if (v != .string) return self.throwErr("SHELL requires a command STRING", sh.line);
+                _ = try builtins.shellExec(self, v.string);
+            },
+            .window_stmt, .gui_block => self.noteGui(),
+            .expr_stmt => |e| _ = try self.eval(e, scope),
+        }
+    }
+
+    fn execDecl(self: *Interp, d: ast.Decl, scope: *Scope, is_const: bool) !void {
+        var v: Value = undefined;
+        if (d.init) |init_e| {
+            v = try self.eval(init_e, scope);
+        } else {
+            v = try self.defaultValue(d.ty, d.line);
+        }
+        if (d.ty) |ty| try self.checkType(ty, v, d.line);
+        if (is_const) try scope.consts.put(d.name, {});
+        try scope.declare(d.name, v);
+    }
+
+    fn noteGui(self: *Interp) void {
+        if (!self.gui_noted) {
+            self.gui_noted = true;
+            self.writeOut("Note: declarative GUI is not available in this build; GUI statements are skipped.\n") catch {};
+        }
+    }
+
+    fn execColor(self: *Interp, fg_e: ?*const ast.Expr, bg_e: ?*const ast.Expr, reset: bool, scope: *Scope) !void {
+        if (reset) {
+            self.color_fg = null;
+            self.color_bg = null;
+            try self.writeOut(console.reset_sequence);
+            return;
+        }
+        if (fg_e) |fe| {
+            const n = try self.colorNumber(fe, scope);
+            self.color_fg = n;
+            var buf: [16]u8 = undefined;
+            try self.writeOut(console.fgSequence(&buf, n));
+        }
+        if (bg_e) |be| {
+            const n = try self.colorNumber(be, scope);
+            self.color_bg = n;
+            var buf: [16]u8 = undefined;
+            try self.writeOut(console.bgSequence(&buf, n));
+        }
+    }
+
+    fn colorNumber(self: *Interp, e: *const ast.Expr, scope: *Scope) !u8 {
+        if (e.* == .ident) {
+            if (console.lookupColor(e.ident)) |n| return n;
+        }
+        const v = try self.eval(e, scope);
+        switch (v) {
+            .integer => |i| {
+                if (i < 0 or i > 15) return self.throwErr("colour must be 0-15", 0);
+                return @intCast(i);
+            },
+            else => return self.throwErr("colour must be a name or 0-15", 0),
+        }
+    }
+
+    fn defaultValue(self: *Interp, ty: ?[]const u8, line: u32) !Value {
+        const t = ty orelse return .nul;
+        if (std.mem.eql(u8, t, "integer")) return .{ .integer = 0 };
+        if (std.mem.eql(u8, t, "float")) return .{ .float = 0 };
+        if (std.mem.eql(u8, t, "string")) return .{ .string = "" };
+        if (std.mem.eql(u8, t, "bool")) return .{ .boolean = false };
+        if (std.mem.eql(u8, t, "list")) return .{ .list = try ListVal.create(self.alloc) };
+        if (std.mem.eql(u8, t, "dict")) return .{ .dict = try DictVal.create(self.alloc) };
+        if (std.mem.eql(u8, t, "date") or std.mem.eql(u8, t, "time")) return .nul;
+        return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown type name '{s}'", .{t}), line);
+    }
+
+    fn checkType(self: *Interp, ty: []const u8, v: Value, line: u32) !void {
+        const ok = switch (v) {
+            .integer => std.mem.eql(u8, ty, "integer"),
+            .float => std.mem.eql(u8, ty, "float"),
+            .string => std.mem.eql(u8, ty, "string"),
+            .boolean => std.mem.eql(u8, ty, "bool"),
+            .list => std.mem.eql(u8, ty, "list"),
+            .dict => std.mem.eql(u8, ty, "dict"),
+            .nul => true,
+            .instance => std.mem.eql(u8, ty, "object"),
+            .date, .time => true,
+        };
+        if (!ok) {
+            const msg = try std.fmt.allocPrint(self.alloc, "type mismatch: expected {s}, got {s}", .{ ty, v.typeName() });
+            return self.throwErr(msg, line);
+        }
+    }
+
+    fn truthy(self: *Interp, v: Value) !bool {
+        return switch (v) {
+            .boolean => |b| b,
+            else => self.throwErr("condition must be TRUE or FALSE", 0),
+        };
+    }
+
+    fn assignTo(self: *Interp, target: *const ast.Expr, value_expr: *const ast.Expr, scope: *Scope, line: u32) anyerror!void {
+        const v = try self.eval(value_expr, scope);
+        switch (target.*) {
+            .ident => |name| {
+                if (scope.isConst(name))
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot assign to constant '{s}'", .{name}), line);
+                if (scope.setExisting(name, v)) return;
+                if (self.self_obj) |inst| {
+                    if (inst.fields.map.getPtr(name)) |slot| {
+                        slot.* = v;
+                        return;
+                    }
+                }
+                try scope.declare(name, v);
+            },
+            .member => |m| {
+                const obj = try self.eval(m.obj, scope);
+                switch (obj) {
+                    .dict => |d| try d.map.put(try self.alloc.dupe(u8, m.name), v),
+                    .instance => |inst| try inst.fields.map.put(try self.alloc.dupe(u8, m.name), v),
+                    else => return self.throwErr("can only assign to DICT keys and object fields", line),
+                }
+            },
+            .index => |ix| {
+                const obj = try self.eval(ix.obj, scope);
+                const idx = try self.eval(ix.idx, scope);
+                switch (obj) {
+                    .list => |l| {
+                        if (idx != .integer) return self.throwErr("list index must be an INTEGER", line);
+                        const i = idx.integer;
+                        if (i < 0 or @as(usize, @intCast(i)) >= l.items.items.len)
+                            return self.throwErr("list index out of range", line);
+                        l.items.items[@intCast(i)] = v;
+                    },
+                    .dict => |d| {
+                        if (idx != .string) return self.throwErr("dictionary keys must be STRINGs", line);
+                        try d.map.put(try self.alloc.dupe(u8, idx.string), v);
+                    },
+                    else => return self.throwErr("cannot index this value", line),
+                }
+            },
+            .call => |c| {
+                if (c.callee.* == .ident and std.mem.eql(u8, c.callee.ident, "env")) {
+                    if (c.args.len != 1) return self.throwErr("ENV(name) takes one argument", line);
+                    const key = try self.eval(c.args[0].value, scope);
+                    if (key != .string) return self.throwErr("environment variable names must be STRINGs", line);
+                    const strval = try self.formatValue(v);
+                    try self.envSet(key.string, strval);
+                    return;
+                }
+                return self.throwErr("invalid assignment target", line);
+            },
+            else => return self.throwErr("invalid assignment target", line),
+        }
+    }
+
+    pub fn envGet(self: *Interp, key: []const u8) !Value {
+        if (env_overlay) |*ov| {
+            if (ov.get(key)) |v| {
+                if (v.len == 0) return .nul;
+                return .{ .string = v };
+            }
+        }
+        const v = std.process.getEnvVarOwned(self.alloc, key) catch return .nul;
+        return .{ .string = v };
+    }
+
+    fn envSet(self: *Interp, key: []const u8, val: []const u8) !void {
+        if (env_overlay == null) env_overlay = std.StringHashMap([]const u8).init(self.alloc);
+        try env_overlay.?.put(key, val);
+    }
+
+    pub fn envUnset(self: *Interp, key: []const u8) !bool {
+        if (env_overlay == null) env_overlay = std.StringHashMap([]const u8).init(self.alloc);
+        const existed = env_overlay.?.remove(key);
+        if (std.process.getEnvVarOwned(self.alloc, key)) |_| {
+            try env_overlay.?.put(key, "");
+            return true;
+        } else |_| {}
+        return existed;
+    }
+
+    // ---------- expression evaluation ----------
+
+    pub fn eval(self: *Interp, e: *const ast.Expr, scope: *Scope) anyerror!Value {
+        switch (e.*) {
+            .int_lit => |i| return .{ .integer = i },
+            .float_lit => |f| return .{ .float = f },
+            .str_lit => |s| return .{ .string = s },
+            .bool_lit => |b| return .{ .boolean = b },
+            .nul => return .nul,
+            .interp => |parts| {
+                var out = std.ArrayList(u8).init(self.alloc);
+                for (parts) |part| {
+                    switch (part) {
+                        .text => |t| try out.appendSlice(t),
+                        .expr => |sub| {
+                            const v = try self.eval(sub, scope);
+                            try out.appendSlice(try self.formatValue(v));
+                        },
+                    }
+                }
+                return .{ .string = out.items };
+            },
+            .ident => |name| {
+                if (scope.get(name)) |v| return v;
+                if (self.self_obj) |inst| {
+                    if (inst.fields.map.get(name)) |v| return v;
+                }
+                if (console.lookupColor(name)) |n| return .{ .integer = n };
+                if (std.mem.eql(u8, name, "pi")) return .{ .float = std.math.pi };
+                if (std.mem.eql(u8, name, "e")) return .{ .float = std.math.e };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown variable '{s}'", .{name}), 0);
+            },
+            .list_lit => |items| {
+                const l = try ListVal.create(self.alloc);
+                for (items) |item| try l.items.append(try self.eval(item, scope));
+                return .{ .list = l };
+            },
+            .binary => |b| {
+                if (b.op == .and_op) {
+                    const lhs = try self.eval(b.lhs, scope);
+                    if (!try self.truthy(lhs)) return .{ .boolean = false };
+                    const rhs = try self.eval(b.rhs, scope);
+                    return .{ .boolean = try self.truthy(rhs) };
+                }
+                if (b.op == .or_op) {
+                    const lhs = try self.eval(b.lhs, scope);
+                    if (try self.truthy(lhs)) return .{ .boolean = true };
+                    const rhs = try self.eval(b.rhs, scope);
+                    return .{ .boolean = try self.truthy(rhs) };
+                }
+                const lhs = try self.eval(b.lhs, scope);
+                const rhs = try self.eval(b.rhs, scope);
+                return self.binop(b.op, lhs, rhs);
+            },
+            .unary => |u| {
+                const v = try self.eval(u.operand, scope);
+                return switch (u.op) {
+                    .neg => switch (v) {
+                        .integer => |i| Value{ .integer = -i },
+                        .float => |f| Value{ .float = -f },
+                        else => self.throwErr("unary '-' requires a number", 0),
+                    },
+                    .not => blk: {
+                        const b = try self.truthy(v);
+                        break :blk Value{ .boolean = !b };
+                    },
+                };
+            },
+            .call => |c| return self.dispatchCall(c.callee, c.args, scope, c.line),
+            .index => |ix| {
+                const obj = try self.eval(ix.obj, scope);
+                const idx = try self.eval(ix.idx, scope);
+                switch (obj) {
+                    .list => |l| {
+                        if (idx != .integer) return self.throwErr("list index must be an INTEGER", 0);
+                        const i = idx.integer;
+                        if (i < 0 or @as(usize, @intCast(i)) >= l.items.items.len)
+                            return self.throwErr("list index out of range", 0);
+                        return l.items.items[@intCast(i)];
+                    },
+                    .dict => |d| {
+                        if (idx != .string) return self.throwErr("dictionary keys must be STRINGs", 0);
+                        return d.map.get(idx.string) orelse Value.nul;
+                    },
+                    .string => |s| {
+                        if (idx != .integer) return self.throwErr("string index must be an INTEGER", 0);
+                        if (idx.integer < 0 or @as(usize, @intCast(idx.integer)) >= s.len)
+                            return self.throwErr("string index out of range", 0);
+                        return .{ .string = try self.alloc.dupe(u8, s[@intCast(idx.integer)..@intCast(idx.integer + 1)]) };
+                    },
+                    else => return self.throwErr("cannot index this value", 0),
+                }
+            },
+            .member => |m| return self.memberGet(m.obj, m.name, scope, m.line),
+            .new => |n| return self.instantiate(n.class, n.args, scope, n.line),
+            .parse_expr => |p| {
+                const v = try self.eval(p.value, scope);
+                return self.parseAs(v, p.ty, p.line);
+            },
+        }
+    }
+
+    fn memberGet(self: *Interp, obj_e: *const ast.Expr, name: []const u8, scope: *Scope, line: u32) anyerror!Value {
+        if (obj_e.* == .ident) {
+            const base = obj_e.ident;
+            if (scope.get(base) == null and namespaces.has(base)) {
+                return self.namespaceConst(base, name, line);
+            }
+        }
+        const obj = try self.eval(obj_e, scope);
+        switch (obj) {
+            .dict => |d| {
+                if (d.map.get(name)) |v| return v;
+                if (std.mem.eql(u8, name, "length")) return Value{ .integer = @intCast(d.map.count()) };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "no key '{s}' in dictionary", .{name}), line);
+            },
+            .list => |l| {
+                if (std.mem.eql(u8, name, "length")) return .{ .integer = @intCast(l.items.items.len) };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown list member '{s}'", .{name}), line);
+            },
+            .string => |s| {
+                if (std.mem.eql(u8, name, "length")) return .{ .integer = @intCast(s.len) };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown string member '{s}'", .{name}), line);
+            },
+            .instance => |inst| {
+                if (inst.fields.map.get(name)) |v| return v;
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "no field '{s}' in class {s}", .{ name, inst.class.name }), line);
+            },
+            else => return self.throwErr("member access requires DICT, LIST, STRING or OBJECT", line),
+        }
+    }
+
+    fn namespaceConst(self: *Interp, ns: []const u8, name: []const u8, line: u32) !Value {
+        if (std.mem.eql(u8, ns, "math")) {
+            if (std.mem.eql(u8, name, "pi")) return .{ .float = std.math.pi };
+            if (std.mem.eql(u8, name, "e")) return .{ .float = std.math.e };
+        }
+        return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown constant {s}.{s}", .{ ns, name }), line);
+    }
+
+    fn dispatchCall(self: *Interp, callee: *const ast.Expr, args: []const ast.Arg, scope: *Scope, line: u32) anyerror!Value {
+        switch (callee.*) {
+            .ident => |name| {
+                if (self.funcs.get(name)) |f| return self.callFunc(f, args, null, scope);
+                if (std.mem.eql(u8, name, "env")) {
+                    const argv = try self.evalArgValues(args, scope);
+                    if (argv.len != 1) return self.throwErr("ENV(name) takes one argument", line);
+                    if (argv[0] != .string) return self.throwErr("environment variable names must be STRINGs", line);
+                    return self.envGet(argv[0].string);
+                }
+                if (namespaces.has(name))
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is a namespace, not a function", .{name}), line);
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown function '{s}'", .{name}), line);
+            },
+            .member => |m| {
+                if (m.obj.* == .ident) {
+                    const base = m.obj.ident;
+                    const shadowed = scope.get(base) != null or
+                        (self.self_obj != null and self.self_obj.?.fields.map.get(base) != null);
+                    if (!shadowed) {
+                        if (self.modules.get(base)) |module| {
+                            for (module.funcs) |f| {
+                                if (std.mem.eql(u8, f.name, m.name)) {
+                                    return self.callFunc(f, args, null, scope);
+                                }
+                            }
+                            return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown SUB or FUNCTION '{s}' in module {s}", .{ m.name, base }), line);
+                        }
+                        if (namespaces.has(base)) {
+                            const argv = try self.evalArgValues(args, scope);
+                            const full = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ base, m.name });
+                            return builtins.call(self, full, argv);
+                        }
+                    }
+                }
+                const obj = try self.eval(m.obj, scope);
+                return self.callMethod(obj, m.name, args, scope, line);
+            },
+            else => return self.throwErr("this expression cannot be called", line),
+        }
+    }
+
+    fn evalArgValues(self: *Interp, args: []const ast.Arg, scope: *Scope) ![]Value {
+        var out = try self.alloc.alloc(Value, args.len);
+        for (args, 0..) |a, i| {
+            if (a.name != null) return self.throwErr("named arguments are only supported for SUB, FUNCTION and NEW calls", 0);
+            out[i] = try self.eval(a.value, scope);
+        }
+        return out;
+    }
+
+    fn callMethod(self: *Interp, obj: Value, name: []const u8, args: []const ast.Arg, scope: *Scope, line: u32) anyerror!Value {
+        switch (obj) {
+            .list => |l| {
+                const argv = try self.evalArgValues(args, scope);
+                if (std.mem.eql(u8, name, "add")) {
+                    if (argv.len != 1) return self.throwErr("ADD takes one argument", line);
+                    try l.items.append(argv[0]);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "insert")) {
+                    if (argv.len != 2 or argv[0] != .integer) return self.throwErr("INSERT takes (index, value)", line);
+                    const i = argv[0].integer;
+                    if (i < 0 or @as(usize, @intCast(i)) > l.items.items.len) return self.throwErr("insert index out of range", line);
+                    try l.items.insert(@intCast(i), argv[1]);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "remove")) {
+                    if (argv.len != 1) return self.throwErr("REMOVE takes one argument", line);
+                    for (l.items.items, 0..) |item, i| {
+                        if (item.equals(argv[0])) {
+                            _ = l.items.orderedRemove(i);
+                            return .{ .boolean = true };
+                        }
+                    }
+                    return .{ .boolean = false };
+                }
+                if (std.mem.eql(u8, name, "removeat")) {
+                    if (argv.len != 1 or argv[0] != .integer) return self.throwErr("REMOVEAT takes an index", line);
+                    const i = argv[0].integer;
+                    if (i < 0 or @as(usize, @intCast(i)) >= l.items.items.len) return self.throwErr("index out of range", line);
+                    return l.items.orderedRemove(@intCast(i));
+                }
+                if (std.mem.eql(u8, name, "indexof")) {
+                    if (argv.len != 1) return self.throwErr("INDEXOF takes one argument", line);
+                    for (l.items.items, 0..) |item, i| {
+                        if (item.equals(argv[0])) return .{ .integer = @intCast(i) };
+                    }
+                    return .{ .integer = -1 };
+                }
+                if (std.mem.eql(u8, name, "contains")) {
+                    if (argv.len != 1) return self.throwErr("CONTAINS takes one argument", line);
+                    for (l.items.items) |item| {
+                        if (item.equals(argv[0])) return .{ .boolean = true };
+                    }
+                    return .{ .boolean = false };
+                }
+                if (std.mem.eql(u8, name, "clear")) {
+                    l.items.clearRetainingCapacity();
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "sort")) {
+                    std.mem.sort(Value, l.items.items, {}, valueLessThan);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "reverse")) {
+                    std.mem.reverse(Value, l.items.items);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "length")) {
+                    return .{ .integer = @intCast(l.items.items.len) };
+                }
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown list method '{s}'", .{name}), line);
+            },
+            .dict => |d| {
+                const argv = try self.evalArgValues(args, scope);
+                if (std.mem.eql(u8, name, "add")) {
+                    if (argv.len != 2 or argv[0] != .string) return self.throwErr("ADD takes (key, value)", line);
+                    if (d.map.contains(argv[0].string))
+                        return self.throwErr(try std.fmt.allocPrint(self.alloc, "key '{s}' already exists", .{argv[0].string}), line);
+                    try d.map.put(argv[0].string, argv[1]);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "remove")) {
+                    if (argv.len != 1 or argv[0] != .string) return self.throwErr("REMOVE takes a key", line);
+                    return .{ .boolean = d.map.orderedRemove(argv[0].string) };
+                }
+                if (std.mem.eql(u8, name, "contains")) {
+                    if (argv.len != 1 or argv[0] != .string) return self.throwErr("CONTAINS takes a key", line);
+                    return .{ .boolean = d.map.contains(argv[0].string) };
+                }
+                if (std.mem.eql(u8, name, "keys")) {
+                    const l = try ListVal.create(self.alloc);
+                    for (d.map.keys()) |k| try l.items.append(.{ .string = k });
+                    return .{ .list = l };
+                }
+                if (std.mem.eql(u8, name, "values")) {
+                    const l = try ListVal.create(self.alloc);
+                    for (d.map.values()) |v| try l.items.append(v);
+                    return .{ .list = l };
+                }
+                if (std.mem.eql(u8, name, "clear")) {
+                    d.map.clearRetainingCapacity();
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "length")) {
+                    return .{ .integer = @intCast(d.map.count()) };
+                }
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown dictionary method '{s}'", .{name}), line);
+            },
+            .instance => |inst| {
+                for (inst.class.methods) |method| {
+                    if (std.mem.eql(u8, method.name, name)) {
+                        return self.callFunc(method, args, inst, scope);
+                    }
+                }
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown method '{s}' in class {s}", .{ name, inst.class.name }), line);
+            },
+            else => return self.throwErr("this value has no methods", line),
+        }
+    }
+
+    pub fn callFunc(self: *Interp, f: *const ast.FuncDef, args: []const ast.Arg, inst: ?*Instance, caller_scope: *Scope) anyerror!Value {
+        if (self.depth > 400) return self.throwErr("recursion too deep", f.line);
+        const scope = try Scope.create(self.alloc, self.globals);
+
+        var positional = std.ArrayList(Value).init(self.alloc);
+        var named = std.StringHashMap(Value).init(self.alloc);
+        for (args) |a| {
+            if (a.name) |n| {
+                if (named.contains(n)) return self.throwErr("duplicate named argument", f.line);
+                try named.put(n, try self.eval(a.value, caller_scope));
+            } else {
+                try positional.append(try self.eval(a.value, caller_scope));
+            }
+        }
+        if (positional.items.len > f.params.len)
+            return self.throwErr(try std.fmt.allocPrint(self.alloc, "too many arguments in call to {s}", .{f.name}), f.line);
+
+        const bound = try self.alloc.alloc(bool, f.params.len);
+        @memset(bound, false);
+        var next_pos: usize = 0;
+        for (f.params, 0..) |p, i| {
+            var v: ?Value = null;
+            if (next_pos < positional.items.len) {
+                v = positional.items[next_pos];
+                next_pos += 1;
+                bound[i] = true;
+            } else if (named.get(p.name)) |nv| {
+                v = nv;
+                bound[i] = true;
+            } else if (p.default) |def| {
+                v = try self.eval(def, scope);
+                bound[i] = true;
+            }
+            if (v) |vv| {
+                if (p.ty) |ty| try self.checkType(ty, vv, f.line);
+                try scope.declare(p.name, vv);
+            }
+        }
+        for (f.params, 0..) |p, i| {
+            if (!bound[i])
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "missing argument '{s}' in call to {s}", .{ p.name, f.name }), f.line);
+        }
+        var nit = named.keyIterator();
+        while (nit.next()) |kptr| {
+            const k = kptr.*;
+            var found = false;
+            for (f.params) |p| {
+                if (std.mem.eql(u8, p.name, k)) found = true;
+            }
+            if (!found)
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown argument '{s}' in call to {s}", .{ k, f.name }), f.line);
+        }
+
+        const saved_obj = self.self_obj;
+        const saved_class = self.self_class;
+        if (inst) |i| {
+            self.self_obj = i;
+            self.self_class = i.class;
+        }
+        self.depth += 1;
+        defer {
+            self.depth -= 1;
+            self.self_obj = saved_obj;
+            self.self_class = saved_class;
+        }
+
+        self.ret_slot = null;
+        self.execStmts(f.body, scope) catch |e| switch (e) {
+            error.ReturnSignal => {},
+            else => return e,
+        };
+        if (f.is_function) {
+            return self.ret_slot orelse Value.nul;
+        }
+        return .nul;
+    }
+
+    fn instantiate(self: *Interp, class_name: []const u8, args: []const ast.Arg, scope: *Scope, line: u32) !Value {
+        const class = self.classes.get(class_name) orelse
+            return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown class '{s}'", .{class_name}), line);
+        const inst = try self.alloc.create(Instance);
+        inst.* = .{ .class = class, .fields = try DictVal.create(self.alloc) };
+        for (class.fields) |field| {
+            const v: Value = if (field.init) |ie| try self.eval(ie, scope) else try self.defaultValue(field.ty, line);
+            if (field.ty) |ty| try self.checkType(ty, v, line);
+            try inst.fields.map.put(field.name, v);
+        }
+        for (class.methods) |method| {
+            if (std.mem.eql(u8, method.name, "init")) {
+                _ = try self.callFunc(method, args, inst, scope);
+                return Value{ .instance = inst };
+            }
+        }
+        if (args.len > 0)
+            return self.throwErr(try std.fmt.allocPrint(self.alloc, "class {s} has no Init constructor", .{class_name}), line);
+        return .{ .instance = inst };
+    }
+
+    fn parseAs(self: *Interp, v: Value, ty: []const u8, line: u32) !Value {
+        if (std.mem.eql(u8, ty, "integer")) {
+            switch (v) {
+                .integer => return v,
+                .float => |f| return .{ .integer = @intFromFloat(@trunc(f)) },
+                .string => |s| {
+                    const t = std.mem.trim(u8, s, " \t\r\n");
+                    const i = std.fmt.parseInt(i64, t, 10) catch
+                        return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot parse '{s}' as INTEGER", .{s}), line);
+                    return Value{ .integer = i };
+                },
+                else => return self.throwErr("cannot convert this value to INTEGER", line),
+            }
+        }
+        if (std.mem.eql(u8, ty, "float")) {
+            switch (v) {
+                .integer => |i| return .{ .float = @floatFromInt(i) },
+                .float => return v,
+                .string => |s| {
+                    const t = std.mem.trim(u8, s, " \t\r\n");
+                    const f = std.fmt.parseFloat(f64, t) catch
+                        return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot parse '{s}' as FLOAT", .{s}), line);
+                    return Value{ .float = f };
+                },
+                else => return self.throwErr("cannot convert this value to FLOAT", line),
+            }
+        }
+        if (std.mem.eql(u8, ty, "bool")) {
+            switch (v) {
+                .boolean => return v,
+                .string => |s| {
+                    const lower = try std.ascii.allocLowerString(self.alloc, std.mem.trim(u8, s, " \t\r\n"));
+                    if (std.mem.eql(u8, lower, "true")) return Value{ .boolean = true };
+                    if (std.mem.eql(u8, lower, "false")) return Value{ .boolean = false };
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot parse '{s}' as BOOL", .{s}), line);
+                },
+                else => return self.throwErr("cannot convert this value to BOOL", line),
+            }
+        }
+        if (std.mem.eql(u8, ty, "string")) {
+            return .{ .string = try self.formatValue(v) };
+        }
+        if (std.mem.eql(u8, ty, "json")) {
+            if (v != .string) return self.throwErr("PARSE AS JSON requires a STRING", line);
+            var jerr: []const u8 = "";
+            const parsed = json.parse(self.alloc, v.string, &jerr) catch
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "invalid JSON: {s}", .{jerr}), line);
+            return parsed;
+        }
+        if (std.mem.eql(u8, ty, "csv")) {
+            if (v != .string) return self.throwErr("PARSE AS CSV requires a STRING", line);
+            return builtins.parseCsvText(self, v.string);
+        }
+        return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot PARSE AS {s}", .{ty}), line);
+    }
+
+    fn binop(self: *Interp, op: ast.BinOp, a: Value, b: Value) !Value {
+        switch (op) {
+            .add => {
+                if (a == .string or b == .string) {
+                    const sa = try self.formatValue(a);
+                    const sb = try self.formatValue(b);
+                    return .{ .string = try std.mem.concat(self.alloc, u8, &.{ sa, sb }) };
+                }
+                if (a == .list and b == .list) {
+                    const l = try ListVal.create(self.alloc);
+                    try l.items.appendSlice(a.list.items.items);
+                    try l.items.appendSlice(b.list.items.items);
+                    return Value{ .list = l };
+                }
+                return addValues(a, b);
+            },
+            .sub => return numOp(a, b, struct {
+                fn f(x: f64, y: f64) f64 {
+                    return x - y;
+                }
+            }.f, struct {
+                fn f(x: i64, y: i64) i64 {
+                    return x -% y;
+                }
+            }.f),
+            .mul => return numOp(a, b, struct {
+                fn f(x: f64, y: f64) f64 {
+                    return x * y;
+                }
+            }.f, struct {
+                fn f(x: i64, y: i64) i64 {
+                    return x *% y;
+                }
+            }.f),
+            .div => {
+                const bf = b.asFloat();
+                if (bf == 0) return self.throwErr("division by zero", 0);
+                if (a == .integer and b == .integer) {
+                    const bi = b.integer;
+                    if (bi != 0 and @rem(a.integer, bi) == 0) return Value{ .integer = @divTrunc(a.integer, bi) };
+                }
+                return .{ .float = a.asFloat() / bf };
+            },
+            .mod => {
+                if (a == .integer and b == .integer) {
+                    if (b.integer == 0) return self.throwErr("modulo by zero", 0);
+                    return .{ .integer = @rem(a.integer, b.integer) };
+                }
+                const bf = b.asFloat();
+                if (bf == 0) return self.throwErr("modulo by zero", 0);
+                return .{ .float = @mod(a.asFloat(), bf) };
+            },
+            .pow => {
+                if (a == .integer and b == .integer and b.integer >= 0) {
+                    var result: i64 = 1;
+                    var base = a.integer;
+                    var exp: u64 = @intCast(b.integer);
+                    while (exp > 0) : (exp >>= 1) {
+                        if (exp & 1 == 1) result *%= base;
+                        base *%= base;
+                    }
+                    return .{ .integer = result };
+                }
+                return .{ .float = std.math.pow(f64, a.asFloat(), b.asFloat()) };
+            },
+            .eq => return .{ .boolean = a.equals(b) },
+            .neq => return .{ .boolean = !a.equals(b) },
+            .lt => {
+                const c = compare(a, b) catch return self.throwErr("cannot compare these values", 0);
+                return .{ .boolean = c < 0 };
+            },
+            .gt => {
+                const c = compare(a, b) catch return self.throwErr("cannot compare these values", 0);
+                return .{ .boolean = c > 0 };
+            },
+            .le => {
+                const c = compare(a, b) catch return self.throwErr("cannot compare these values", 0);
+                return .{ .boolean = c <= 0 };
+            },
+            .ge => {
+                const c = compare(a, b) catch return self.throwErr("cannot compare these values", 0);
+                return .{ .boolean = c >= 0 };
+            },
+            else => return self.throwErr("invalid operator", 0),
+        }
+    }
+
+    // ---------- formatting ----------
+
+    pub fn formatValue(self: *Interp, v: Value) anyerror![]const u8 {
+        return switch (v) {
+            .integer => |i| try std.fmt.allocPrint(self.alloc, "{d}", .{i}),
+            .float => |f| try std.fmt.allocPrint(self.alloc, "{d}", .{f}),
+            .string => |s| s,
+            .boolean => |b| if (b) "TRUE" else "FALSE",
+            .nul => "NULL",
+            .list => |l| blk: {
+                var out = std.ArrayList(u8).init(self.alloc);
+                try out.append('[');
+                for (l.items.items, 0..) |item, i| {
+                    if (i > 0) try out.appendSlice(", ");
+                    try out.appendSlice(try self.formatValue(item));
+                }
+                try out.append(']');
+                break :blk out.items;
+            },
+            .dict => |d| blk: {
+                var out = std.ArrayList(u8).init(self.alloc);
+                try out.append('{');
+                var it = d.map.iterator();
+                var first = true;
+                while (it.next()) |entry| {
+                    if (!first) try out.appendSlice(", ");
+                    first = false;
+                    try out.appendSlice(entry.key_ptr.*);
+                    try out.appendSlice(": ");
+                    try out.appendSlice(try self.formatValue(entry.value_ptr.*));
+                }
+                try out.append('}');
+                break :blk out.items;
+            },
+            .instance => |inst| try std.fmt.allocPrint(self.alloc, "<{s}>", .{inst.class.name}),
+            .date => |d| try std.fmt.allocPrint(self.alloc, "{d:0>4}-{d:0>2}-{d:0>2}", .{ @as(u32, @intCast(d.year)), d.month, d.day }),
+            .time => |t| try std.fmt.allocPrint(self.alloc, "{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second }),
+        };
+    }
+};
+
+// ---------- helpers ----------
+
+fn addValues(a: Value, b: Value) Value {
+    if (a == .integer and b == .integer) return .{ .integer = a.integer +% b.integer };
+    return .{ .float = a.asFloat() + b.asFloat() };
+}
+
+fn numOp(a: Value, b: Value, comptime ff: fn (f64, f64) f64, comptime ii: fn (i64, i64) i64) Value {
+    if (a == .integer and b == .integer) return .{ .integer = ii(a.integer, b.integer) };
+    return .{ .float = ff(a.asFloat(), b.asFloat()) };
+}
+
+fn compare(a: Value, b: Value) !i8 {
+    switch (a) {
+        .integer, .float => {
+            if (!b.isNumber()) return error.QBZ;
+            const af = a.asFloat();
+            const bf = b.asFloat();
+            if (af < bf) return -1;
+            if (af > bf) return 1;
+            return 0;
+        },
+        .string => |s| {
+            if (b != .string) return error.QBZ;
+            return switch (std.mem.order(u8, s, b.string)) {
+                .lt => -1,
+                .gt => 1,
+                .eq => 0,
+            };
+        },
+        .boolean => {
+            if (b != .boolean) return error.QBZ;
+            const ai: u8 = if (a.boolean) 1 else 0;
+            const bi: u8 = if (b.boolean) 1 else 0;
+            if (ai < bi) return -1;
+            if (ai > bi) return 1;
+            return 0;
+        },
+        else => return error.QBZ,
+    }
+}
+
+fn valueInRange(subject: Value, lo: Value, hi: Value) bool {
+    if (!subject.isNumber() or !lo.isNumber() or !hi.isNumber()) {
+        if (subject == .string and lo == .string and hi == .string) {
+            return std.mem.order(u8, subject.string, lo.string) != .lt and
+                std.mem.order(u8, subject.string, hi.string) != .gt;
+        }
+        return false;
+    }
+    return subject.asFloat() >= lo.asFloat() and subject.asFloat() <= hi.asFloat();
+}
+
+fn valueLessThan(_: void, a: Value, b: Value) bool {
+    if (a == .string and b == .string) return std.mem.order(u8, a.string, b.string) == .lt;
+    if (a.isNumber() and b.isNumber()) return a.asFloat() < b.asFloat();
+    return false;
+}
+
+fn parseInputValue(raw: []const u8) Value {
+    if (raw.len == 0) return .{ .string = "" };
+    if (std.fmt.parseInt(i64, raw, 10)) |i| {
+        return .{ .integer = i };
+    } else |_| {}
+    if (std.fmt.parseFloat(f64, raw)) |f| {
+        return .{ .float = f };
+    } else |_| {}
+    return .{ .string = raw };
+}
+
+pub const namespaces = std.StaticStringMap(void).initComptime(.{
+    .{ "string", {} },
+    .{ "math", {} },
+    .{ "date", {} },
+    .{ "time", {} },
+    .{ "rand", {} },
+    .{ "timer", {} },
+    .{ "env", {} },
+    .{ "file", {} },
+    .{ "json", {} },
+    .{ "csv", {} },
+    .{ "shell", {} },
+    .{ "url", {} },
+    .{ "http", {} },
+    .{ "database", {} },
+    .{ "gui", {} },
+    .{ "console", {} },
+});

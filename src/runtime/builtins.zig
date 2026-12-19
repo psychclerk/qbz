@@ -1,0 +1,779 @@
+const std = @import("std");
+const interp_mod = @import("../interp.zig");
+const value = @import("../value.zig");
+const json = @import("json.zig");
+const console = @import("console.zig");
+
+const Interp = interp_mod.Interp;
+const Value = value.Value;
+const ListVal = value.ListVal;
+const DictVal = value.DictVal;
+
+const Builtin = enum {
+    string_upper,
+    string_lower,
+    string_trim,
+    string_left,
+    string_right,
+    string_mid,
+    string_length,
+    string_find,
+    string_replace,
+    string_split,
+    string_join,
+    string_repeat,
+    string_reverse,
+    string_tostring,
+    math_abs,
+    math_sqrt,
+    math_pow,
+    math_floor,
+    math_ceil,
+    math_round,
+    math_min,
+    math_max,
+    math_sin,
+    math_cos,
+    math_tan,
+    rand_int,
+    rand_float,
+    rand_seed,
+    date_today,
+    date_year,
+    date_month,
+    date_day,
+    date_format,
+    time_now,
+    time_hour,
+    time_minute,
+    time_second,
+    time_format,
+    timer_now,
+    env_exists,
+    env_delete,
+    env_all,
+    file_read,
+    file_write,
+    file_append,
+    file_exists,
+    file_delete,
+    file_copy,
+    file_move,
+    file_size,
+    file_mkdir,
+    file_list,
+    json_parse,
+    json_stringify,
+    json_validate,
+    json_read,
+    json_write,
+    csv_read,
+    csv_write,
+    shell_output,
+    shell_run,
+    url_not_implemented,
+    http_not_implemented,
+    database_not_implemented,
+    gui_not_implemented,
+};
+
+const map = std.StaticStringMap(Builtin).initComptime(.{
+    .{ "string.upper", .string_upper },
+    .{ "string.lower", .string_lower },
+    .{ "string.trim", .string_trim },
+    .{ "string.left", .string_left },
+    .{ "string.right", .string_right },
+    .{ "string.mid", .string_mid },
+    .{ "string.length", .string_length },
+    .{ "string.find", .string_find },
+    .{ "string.replace", .string_replace },
+    .{ "string.split", .string_split },
+    .{ "string.join", .string_join },
+    .{ "string.repeat", .string_repeat },
+    .{ "string.reverse", .string_reverse },
+    .{ "string.tostring", .string_tostring },
+    .{ "math.abs", .math_abs },
+    .{ "math.sqrt", .math_sqrt },
+    .{ "math.pow", .math_pow },
+    .{ "math.floor", .math_floor },
+    .{ "math.ceil", .math_ceil },
+    .{ "math.round", .math_round },
+    .{ "math.min", .math_min },
+    .{ "math.max", .math_max },
+    .{ "math.sin", .math_sin },
+    .{ "math.cos", .math_cos },
+    .{ "math.tan", .math_tan },
+    .{ "rand.int", .rand_int },
+    .{ "rand.float", .rand_float },
+    .{ "rand.seed", .rand_seed },
+    .{ "date.today", .date_today },
+    .{ "date.year", .date_year },
+    .{ "date.month", .date_month },
+    .{ "date.day", .date_day },
+    .{ "date.format", .date_format },
+    .{ "time.now", .time_now },
+    .{ "time.hour", .time_hour },
+    .{ "time.minute", .time_minute },
+    .{ "time.second", .time_second },
+    .{ "time.format", .time_format },
+    .{ "timer.now", .timer_now },
+    .{ "env.exists", .env_exists },
+    .{ "env.delete", .env_delete },
+    .{ "env.all", .env_all },
+    .{ "file.read", .file_read },
+    .{ "file.write", .file_write },
+    .{ "file.append", .file_append },
+    .{ "file.exists", .file_exists },
+    .{ "file.delete", .file_delete },
+    .{ "file.copy", .file_copy },
+    .{ "file.move", .file_move },
+    .{ "file.size", .file_size },
+    .{ "file.mkdir", .file_mkdir },
+    .{ "file.list", .file_list },
+    .{ "json.parse", .json_parse },
+    .{ "json.stringify", .json_stringify },
+    .{ "json.validate", .json_validate },
+    .{ "json.read", .json_read },
+    .{ "json.write", .json_write },
+    .{ "csv.read", .csv_read },
+    .{ "csv.write", .csv_write },
+    .{ "shell.output", .shell_output },
+    .{ "shell.run", .shell_run },
+    .{ "url.get", .url_not_implemented },
+    .{ "url.post", .url_not_implemented },
+    .{ "url.put", .url_not_implemented },
+    .{ "url.delete", .url_not_implemented },
+    .{ "url.encode", .url_not_implemented },
+    .{ "url.decode", .url_not_implemented },
+    .{ "url.parse", .url_not_implemented },
+    .{ "url.download", .url_not_implemented },
+    .{ "http.get", .http_not_implemented },
+    .{ "database.open", .database_not_implemented },
+    .{ "gui.vertical", .gui_not_implemented },
+});
+
+pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
+    const b = map.get(name) orelse {
+        return it.throwErr(try std.fmt.allocPrint(it.alloc, "unknown function '{s}'", .{name}), 0);
+    };
+    return switch (b) {
+        .string_upper => .{ .string = try upperLower(it, args, true) },
+        .string_lower => .{ .string = try upperLower(it, args, false) },
+        .string_trim => blk: {
+            const s = try wantStr(it, args, 0, "STRING.TRIM");
+            break :blk Value{ .string = std.mem.trim(u8, s, " \t\r\n") };
+        },
+        .string_left => blk: {
+            const s = try wantStr(it, args, 0, "STRING.LEFT");
+            const n = try wantInt(it, args, 1, "STRING.LEFT");
+            const count: usize = @intCast(@max(0, @min(n, @as(i64, @intCast(s.len)))));
+            break :blk Value{ .string = s[0..count] };
+        },
+        .string_right => blk: {
+            const s = try wantStr(it, args, 0, "STRING.RIGHT");
+            const n = try wantInt(it, args, 1, "STRING.RIGHT");
+            const len: usize = s.len;
+            const count: usize = @intCast(@max(0, @min(n, @as(i64, @intCast(len)))));
+            break :blk Value{ .string = s[len - count ..] };
+        },
+        .string_mid => blk: {
+            const s = try wantStr(it, args, 0, "STRING.MID");
+            const start = try wantInt(it, args, 1, "STRING.MID");
+            const count = try wantInt(it, args, 2, "STRING.MID");
+            if (start < 1 or count < 0) break :blk Value{ .string = "" };
+            const from: usize = @intCast(start - 1);
+            if (from >= s.len) break :blk Value{ .string = "" };
+            const to: usize = @intCast(@min(s.len, from + @as(usize, @intCast(count))));
+            break :blk Value{ .string = s[from..to] };
+        },
+        .string_length => blk: {
+            const s = try wantStr(it, args, 0, "STRING.LENGTH");
+            break :blk Value{ .integer = @intCast(s.len) };
+        },
+        .string_find => blk: {
+            const s = try wantStr(it, args, 0, "STRING.FIND");
+            const needle = try wantStr(it, args, 1, "STRING.FIND");
+            const idx = std.mem.indexOf(u8, s, needle);
+            break :blk Value{ .integer = if (idx) |i| @intCast(i) else -1 };
+        },
+        .string_replace => blk: {
+            const s = try wantStr(it, args, 0, "STRING.REPLACE");
+            const old = try wantStr(it, args, 1, "STRING.REPLACE");
+            const new = try wantStr(it, args, 2, "STRING.REPLACE");
+            break :blk Value{ .string = try replaceAll(it.alloc, s, old, new) };
+        },
+        .string_split => blk: {
+            const s = try wantStr(it, args, 0, "STRING.SPLIT");
+            const delim = try wantStr(it, args, 1, "STRING.SPLIT");
+            const l = try ListVal.create(it.alloc);
+            if (delim.len == 0) {
+                try l.items.append(.{ .string = s });
+                break :blk Value{ .list = l };
+            }
+            var iter = std.mem.splitSequence(u8, s, delim);
+            while (iter.next()) |part| try l.items.append(.{ .string = part });
+            break :blk Value{ .list = l };
+        },
+        .string_join => blk: {
+            const l = try wantList(it, args, 0, "STRING.JOIN");
+            const delim = try wantStr(it, args, 1, "STRING.JOIN");
+            var out = std.ArrayList(u8).init(it.alloc);
+            for (l.items.items, 0..) |item, i| {
+                if (i > 0) try out.appendSlice(delim);
+                try out.appendSlice(try it.formatValue(item));
+            }
+            break :blk Value{ .string = out.items };
+        },
+        .string_repeat => blk: {
+            const s = try wantStr(it, args, 0, "STRING.REPEAT");
+            const n = try wantInt(it, args, 1, "STRING.REPEAT");
+            if (n <= 0) break :blk Value{ .string = "" };
+            var out = std.ArrayList(u8).init(it.alloc);
+            var i: i64 = 0;
+            while (i < n) : (i += 1) try out.appendSlice(s);
+            break :blk Value{ .string = out.items };
+        },
+        .string_reverse => blk: {
+            const s = try wantStr(it, args, 0, "STRING.REVERSE");
+            const out = try it.alloc.dupe(u8, s);
+            std.mem.reverse(u8, out);
+            break :blk Value{ .string = out };
+        },
+        .string_tostring => blk: {
+            const v = try wantArg(it, args, 0, "STRING.TOSTRING");
+            break :blk Value{ .string = try it.formatValue(v) };
+        },
+        .math_abs => blk: {
+            const v = try wantArg(it, args, 0, "MATH.ABS");
+            break :blk switch (v) {
+                .integer => |i| Value{ .integer = if (i < 0) -i else i },
+                .float => |f| Value{ .float = @abs(f) },
+                else => it.throwErr("MATH.ABS requires a number", 0),
+            };
+        },
+        .math_sqrt => floatFn(it, args, "MATH.SQRT", std.math.sqrt),
+        .math_sin => floatFn(it, args, "MATH.SIN", std.math.sin),
+        .math_cos => floatFn(it, args, "MATH.COS", std.math.cos),
+        .math_tan => floatFn(it, args, "MATH.TAN", std.math.tan),
+        .math_pow => blk: {
+            const pa = try wantNum(it, args, 0, "MATH.POW");
+            const pb = try wantNum(it, args, 1, "MATH.POW");
+            break :blk Value{ .float = std.math.pow(f64, pa, pb) };
+        },
+        .math_floor => blk: {
+            const v = try wantArg(it, args, 0, "MATH.FLOOR");
+            break :blk switch (v) {
+                .integer => v,
+                .float => |f| Value{ .integer = @intFromFloat(@floor(f)) },
+                else => it.throwErr("MATH.FLOOR requires a number", 0),
+            };
+        },
+        .math_ceil => blk: {
+            const v = try wantArg(it, args, 0, "MATH.CEIL");
+            break :blk switch (v) {
+                .integer => v,
+                .float => |f| Value{ .integer = @intFromFloat(@ceil(f)) },
+                else => it.throwErr("MATH.CEIL requires a number", 0),
+            };
+        },
+        .math_round => blk: {
+            const v = try wantArg(it, args, 0, "MATH.ROUND");
+            break :blk switch (v) {
+                .integer => v,
+                .float => |f| Value{ .float = @round(f) },
+                else => it.throwErr("MATH.ROUND requires a number", 0),
+            };
+        },
+        .math_min => minMax(it, args, true),
+        .math_max => minMax(it, args, false),
+        .rand_int => blk: {
+            const ra = try wantInt(it, args, 0, "RAND.INT");
+            const rb = try wantInt(it, args, 1, "RAND.INT");
+            if (rb < ra) break :blk Value{ .integer = ra };
+            break :blk Value{ .integer = it.prng.random().intRangeAtMost(i64, ra, rb) };
+        },
+        .rand_float => Value{ .float = it.prng.random().float(f64) },
+        .rand_seed => blk: {
+            const n = try wantInt(it, args, 0, "RAND.SEED");
+            it.prng = std.Random.DefaultPrng.init(@bitCast(n));
+            break :blk Value.nul;
+        },
+        .date_today => Value{ .date = todayUtc() },
+        .date_year, .date_month, .date_day => blk: {
+            const v = try wantArg(it, args, 0, "DATE");
+            if (v != .date) break :blk it.throwErr("expected a DATE value", 0);
+            const r: i64 = switch (b) {
+                .date_year => v.date.year,
+                .date_month => v.date.month,
+                else => v.date.day,
+            };
+            break :blk Value{ .integer = r };
+        },
+        .date_format => blk: {
+            const v = try wantArg(it, args, 0, "DATE.FORMAT");
+            if (v != .date) break :blk it.throwErr("expected a DATE value", 0);
+            const fmt = try wantStr(it, args, 1, "DATE.FORMAT");
+            break :blk Value{ .string = try formatDate(it.alloc, v.date, fmt) };
+        },
+        .time_now => blk: {
+            const secs = std.time.timestamp();
+            const sod: u64 = @intCast(@mod(secs, 86400));
+            break :blk Value{ .time = .{
+                .hour = @intCast(sod / 3600),
+                .minute = @intCast((sod % 3600) / 60),
+                .second = @intCast(sod % 60),
+            } };
+        },
+        .time_hour, .time_minute, .time_second => blk: {
+            const v = try wantArg(it, args, 0, "TIME");
+            if (v != .time) break :blk it.throwErr("expected a TIME value", 0);
+            const r: i64 = switch (b) {
+                .time_hour => v.time.hour,
+                .time_minute => v.time.minute,
+                else => v.time.second,
+            };
+            break :blk Value{ .integer = r };
+        },
+        .time_format => blk: {
+            const v = try wantArg(it, args, 0, "TIME.FORMAT");
+            if (v != .time) break :blk it.throwErr("expected a TIME value", 0);
+            const fmt = try wantStr(it, args, 1, "TIME.FORMAT");
+            break :blk Value{ .string = try formatTime(it.alloc, v.time, fmt) };
+        },
+        .timer_now => blk: {
+            const elapsed_ns = std.time.nanoTimestamp() - it.start_ns;
+            const secs: f64 = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
+            break :blk Value{ .float = secs };
+        },
+        .env_exists => blk: {
+            const k = try wantStr(it, args, 0, "ENV.EXISTS");
+            const v = try it.envGet(k);
+            break :blk Value{ .boolean = v != .nul };
+        },
+        .env_delete => blk: {
+            const k = try wantStr(it, args, 0, "ENV.DELETE");
+            _ = try it.envUnset(k);
+            break :blk Value.nul;
+        },
+        .env_all => blk: {
+            const d = try DictVal.create(it.alloc);
+            var env = try std.process.getEnvMap(it.alloc);
+            var iter = env.iterator();
+            while (iter.next()) |entry| {
+                try d.map.put(entry.key_ptr.*, .{ .string = entry.value_ptr.* });
+            }
+            break :blk Value{ .dict = d };
+        },
+        .file_read => blk: {
+            const path = try wantStr(it, args, 0, "FILE.READ");
+            const data = std.fs.cwd().readFileAlloc(it.alloc, path, 256 * 1024 * 1024) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot read file '{s}'", .{path}), 0);
+            break :blk Value{ .string = data };
+        },
+        .file_write => blk: {
+            const path = try wantStr(it, args, 0, "FILE.WRITE");
+            const data = try it.formatValue(try wantArg(it, args, 1, "FILE.WRITE"));
+            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .file_append => blk: {
+            const path = try wantStr(it, args, 0, "FILE.APPEND");
+            const data = try it.formatValue(try wantArg(it, args, 1, "FILE.APPEND"));
+            const f = std.fs.cwd().openFile(path, .{ .mode = .write_only }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open file '{s}' for appending", .{path}), 0);
+            defer f.close();
+            f.seekFromEnd(0) catch {};
+            f.writeAll(data) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write to file '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .file_exists => blk: {
+            const path = try wantStr(it, args, 0, "FILE.EXISTS");
+            const found = doesPathExist(path);
+            break :blk Value{ .boolean = found };
+        },
+        .file_delete => blk: {
+            const path = try wantStr(it, args, 0, "FILE.DELETE");
+            std.fs.cwd().deleteFile(path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot delete file '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .file_copy => blk: {
+            const src = try wantStr(it, args, 0, "FILE.COPY");
+            const dst = try wantStr(it, args, 1, "FILE.COPY");
+            std.fs.cwd().copyFile(src, std.fs.cwd(), dst, .{}) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot copy '{s}' to '{s}'", .{ src, dst }), 0);
+            break :blk Value.nul;
+        },
+        .file_move => blk: {
+            const src = try wantStr(it, args, 0, "FILE.MOVE");
+            const dst = try wantStr(it, args, 1, "FILE.MOVE");
+            std.fs.cwd().rename(src, dst) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot move '{s}' to '{s}'", .{ src, dst }), 0);
+            break :blk Value.nul;
+        },
+        .file_size => blk: {
+            const path = try wantStr(it, args, 0, "FILE.SIZE");
+            const st = std.fs.cwd().statFile(path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot stat file '{s}'", .{path}), 0);
+            break :blk Value{ .integer = @intCast(st.size) };
+        },
+        .file_mkdir => blk: {
+            const path = try wantStr(it, args, 0, "FILE.MKDIR");
+            std.fs.cwd().makePath(path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot create directory '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .file_list => blk: {
+            const path = try wantStr(it, args, 0, "FILE.LIST");
+            var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open directory '{s}'", .{path}), 0);
+            defer dir.close();
+            const l = try ListVal.create(it.alloc);
+            var iter = dir.iterate();
+            while (iter.next() catch null) |entry| {
+                try l.items.append(.{ .string = try it.alloc.dupe(u8, entry.name) });
+            }
+            break :blk Value{ .list = l };
+        },
+        .json_parse => blk: {
+            const s = try wantStr(it, args, 0, "JSON.PARSE");
+            var jerr: []const u8 = "";
+            const v = json.parse(it.alloc, s, &jerr) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "invalid JSON: {s}", .{jerr}), 0);
+            break :blk v;
+        },
+        .json_stringify => blk: {
+            const v = try wantArg(it, args, 0, "JSON.STRINGIFY");
+            break :blk Value{ .string = try json.stringify(it.alloc, v) };
+        },
+        .json_validate => blk: {
+            const s = try wantStr(it, args, 0, "JSON.VALIDATE");
+            break :blk Value{ .boolean = json.validate(it.alloc, s) };
+        },
+        .json_read => blk: {
+            const path = try wantStr(it, args, 0, "JSON.READ");
+            const data = std.fs.cwd().readFileAlloc(it.alloc, path, 256 * 1024 * 1024) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot read file '{s}'", .{path}), 0);
+            var jerr: []const u8 = "";
+            const v = json.parse(it.alloc, data, &jerr) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "invalid JSON in '{s}': {s}", .{ path, jerr }), 0);
+            break :blk v;
+        },
+        .json_write => blk: {
+            const path = try wantStr(it, args, 0, "JSON.WRITE");
+            const v = try wantArg(it, args, 1, "JSON.WRITE");
+            const data = try json.stringify(it.alloc, v);
+            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .csv_read => blk: {
+            const path = try wantStr(it, args, 0, "CSV.READ");
+            const data = std.fs.cwd().readFileAlloc(it.alloc, path, 256 * 1024 * 1024) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot read file '{s}'", .{path}), 0);
+            break :blk try parseCsvText(it, data);
+        },
+        .csv_write => blk: {
+            const path = try wantStr(it, args, 0, "CSV.WRITE");
+            const rows = try wantList(it, args, 1, "CSV.WRITE");
+            const data = try csvStringify(it, rows);
+            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .shell_output => blk: {
+            const cmd = try wantStr(it, args, 0, "SHELL.OUTPUT");
+            break :blk try runShell(it, cmd, true);
+        },
+        .shell_run => blk: {
+            const cmd = try wantStr(it, args, 0, "SHELL.RUN");
+            break :blk try runShell(it, cmd, false);
+        },
+        .url_not_implemented => it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} is not implemented in this version (planned: HTTP module)", .{std.ascii.allocUpperString(it.alloc, name) catch name}), 0),
+        .http_not_implemented => it.throwErr("HTTP is not implemented in this version", 0),
+        .database_not_implemented => it.throwErr("DATABASE (SQLite) is not implemented in this version", 0),
+        .gui_not_implemented => it.throwErr("GUI is not available in this build", 0),
+    };
+}
+
+// ---------- helpers ----------
+
+fn wantArg(it: *Interp, args: []Value, i: usize, who: []const u8) !Value {
+    if (i >= args.len) {
+        return it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} is missing argument {d}", .{ who, i + 1 }), 0);
+    }
+    return args[i];
+}
+
+fn wantStr(it: *Interp, args: []Value, i: usize, who: []const u8) ![]const u8 {
+    const v = try wantArg(it, args, i, who);
+    return switch (v) {
+        .string => |s| s,
+        else => it.formatValue(v),
+    };
+}
+
+fn wantInt(it: *Interp, args: []Value, i: usize, who: []const u8) !i64 {
+    const v = try wantArg(it, args, i, who);
+    return switch (v) {
+        .integer => |n| n,
+        .float => |f| @intFromFloat(@trunc(f)),
+        else => it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} expects an integer for argument {d}", .{ who, i + 1 }), 0),
+    };
+}
+
+fn wantNum(it: *Interp, args: []Value, i: usize, who: []const u8) !f64 {
+    const v = try wantArg(it, args, i, who);
+    if (!v.isNumber()) {
+        return it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} expects a number for argument {d}", .{ who, i + 1 }), 0);
+    }
+    return v.asFloat();
+}
+
+fn wantList(it: *Interp, args: []Value, i: usize, who: []const u8) !*ListVal {
+    const v = try wantArg(it, args, i, who);
+    return switch (v) {
+        .list => |l| l,
+        else => it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} expects a LIST for argument {d}", .{ who, i + 1 }), 0),
+    };
+}
+
+fn floatFn(it: *Interp, args: []Value, who: []const u8, comptime f: anytype) !Value {
+    const x = try wantNum(it, args, 0, who);
+    return Value{ .float = f(x) };
+}
+
+fn minMax(it: *Interp, args: []Value, is_min: bool) !Value {
+    if (args.len < 2) return it.throwErr("MATH.MIN/MAX take two arguments", 0);
+    if (!args[0].isNumber() or !args[1].isNumber()) return it.throwErr("MATH.MIN/MAX require numbers", 0);
+    const a = args[0].asFloat();
+    const b = args[1].asFloat();
+    const result = if (is_min) @min(a, b) else @max(a, b);
+    if (args[0] == .integer and args[1] == .integer) {
+        return Value{ .integer = @intFromFloat(result) };
+    }
+    return Value{ .float = result };
+}
+
+fn upperLower(it: *Interp, args: []Value, to_upper: bool) ![]const u8 {
+    const s = try wantStr(it, args, 0, "STRING");
+    const out = try it.alloc.dupe(u8, s);
+    for (out) |*c| {
+        c.* = if (to_upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+    }
+    return out;
+}
+
+fn replaceAll(alloc: std.mem.Allocator, s: []const u8, old: []const u8, new: []const u8) ![]const u8 {
+    if (old.len == 0) return s;
+    var out = std.ArrayList(u8).init(alloc);
+    var i: usize = 0;
+    while (i < s.len) {
+        if (i + old.len <= s.len and std.mem.eql(u8, s[i .. i + old.len], old)) {
+            try out.appendSlice(new);
+            i += old.len;
+        } else {
+            try out.append(s[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+fn doesPathExist(path: []const u8) bool {
+    if (std.fs.cwd().statFile(path)) |_| {
+        return true;
+    } else |_| {}
+    var dir = std.fs.cwd().openDir(path, .{}) catch return false;
+    dir.close();
+    return true;
+}
+
+fn todayUtc() value.DateVal {
+    const secs = std.time.timestamp();
+    const days = @divFloor(secs, 86400);
+    return civilFromDays(days);
+}
+
+fn civilFromDays(z_in: i64) value.DateVal {
+    var z = z_in + 719468;
+    const era = @divFloor(z, 146097);
+    const doe: i64 = z - era * 146097;
+    const yoe = @divFloor(doe - @divFloor(doe, 1460) + @divFloor(doe, 36524) - @divFloor(doe, 146096), 365);
+    var y = yoe + era * 400;
+    const doy = doe - (365 * yoe + @divFloor(yoe, 4) - @divFloor(yoe, 100));
+    const mp = @divFloor(5 * doy + 2, 153);
+    const d = doy - @divFloor(153 * mp + 2, 5) + 1;
+    const m = if (mp < 10) mp + 3 else mp - 9;
+    if (m <= 2) y += 1;
+    z = 0;
+    return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
+}
+
+fn formatDate(alloc: std.mem.Allocator, d: value.DateVal, fmt: []const u8) ![]const u8 {
+    var out = std.ArrayList(u8).init(alloc);
+    var i: usize = 0;
+    while (i < fmt.len) {
+        if (i + 4 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 4], "YYYY")) {
+            try out.writer().print("{d:0>4}", .{@as(u32, @intCast(d.year))});
+            i += 4;
+        } else if (i + 2 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 2], "MM")) {
+            try out.writer().print("{d:0>2}", .{d.month});
+            i += 2;
+        } else if (i + 2 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 2], "DD")) {
+            try out.writer().print("{d:0>2}", .{d.day});
+            i += 2;
+        } else {
+            try out.append(fmt[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+fn formatTime(alloc: std.mem.Allocator, t: value.TimeVal, fmt: []const u8) ![]const u8 {
+    var out = std.ArrayList(u8).init(alloc);
+    var i: usize = 0;
+    while (i < fmt.len) {
+        if (i + 2 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 2], "HH")) {
+            try out.writer().print("{d:0>2}", .{t.hour});
+            i += 2;
+        } else if (i + 2 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 2], "MM")) {
+            try out.writer().print("{d:0>2}", .{t.minute});
+            i += 2;
+        } else if (i + 2 <= fmt.len and std.mem.eql(u8, fmt[i .. i + 2], "SS")) {
+            try out.writer().print("{d:0>2}", .{t.second});
+            i += 2;
+        } else {
+            try out.append(fmt[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+pub fn parseCsvText(it: *Interp, text: []const u8) !Value {
+    const rows = try ListVal.create(it.alloc);
+    var field = std.ArrayList(u8).init(it.alloc);
+    var row = std.ArrayList([]const u8).init(it.alloc);
+    var in_quotes = false;
+    var i: usize = 0;
+    const pushField = struct {
+        fn go(r: *std.ArrayList([]const u8), fld: *std.ArrayList(u8)) !void {
+            try r.append(fld.items);
+            fld.clearRetainingCapacity();
+        }
+    }.go;
+    const pushRow = struct {
+        fn go(rows_l: *ListVal, r: *std.ArrayList([]const u8)) !void {
+            const l = try ListVal.create(rows_l.items.allocator);
+            for (r.items) |fld| try l.items.append(.{ .string = fld });
+            try rows_l.items.append(.{ .list = l });
+            r.clearRetainingCapacity();
+        }
+    }.go;
+    while (i < text.len) {
+        const c = text[i];
+        if (in_quotes) {
+            if (c == '"') {
+                if (i + 1 < text.len and text[i + 1] == '"') {
+                    try field.append('"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+                i += 1;
+                continue;
+            }
+            try field.append(c);
+            i += 1;
+            continue;
+        }
+        switch (c) {
+            '"' => {
+                in_quotes = true;
+                i += 1;
+            },
+            ',' => {
+                try pushField(&row, &field);
+                i += 1;
+            },
+            '\r' => i += 1,
+            '\n' => {
+                try pushField(&row, &field);
+                try pushRow(rows, &row);
+                i += 1;
+            },
+            else => {
+                try field.append(c);
+                i += 1;
+            },
+        }
+    }
+    if (field.items.len > 0 or row.items.len > 0) {
+        try pushField(&row, &field);
+        try pushRow(rows, &row);
+    }
+    return Value{ .list = rows };
+}
+
+fn csvStringify(it: *Interp, rows: *ListVal) ![]const u8 {
+    var out = std.ArrayList(u8).init(it.alloc);
+    for (rows.items.items) |row_v| {
+        const row: *ListVal = switch (row_v) {
+            .list => |l| l,
+            else => continue,
+        };
+        for (row.items.items, 0..) |cell, ci| {
+            if (ci > 0) try out.append(',');
+            const text = try it.formatValue(cell);
+            var needs_quotes = std.mem.indexOfAny(u8, text, ",\"\n\r") != null;
+            if (!needs_quotes and text.len > 0 and (text[0] == ' ' or text[text.len - 1] == ' ')) needs_quotes = true;
+            if (needs_quotes) {
+                try out.append('"');
+                for (text) |c| {
+                    if (c == '"') try out.append('"');
+                    try out.append(c);
+                }
+                try out.append('"');
+            } else {
+                try out.appendSlice(text);
+            }
+        }
+        try out.append('\n');
+    }
+    return out.items;
+}
+
+fn splitCommand(alloc: std.mem.Allocator, cmd: []const u8) ![][]const u8 {
+    var parts = std.ArrayList([]const u8).init(alloc);
+    var iter = std.mem.tokenizeAny(u8, cmd, " \t");
+    while (iter.next()) |p| try parts.append(p);
+    if (parts.items.len == 0) return error.EmptyCommand;
+    return parts.items;
+}
+
+fn runShell(it: *Interp, cmd: []const u8, capture: bool) !Value {
+    const argv = splitCommand(it.alloc, cmd) catch
+        return it.throwErr("SHELL requires a command", 0);
+    const result = std.process.Child.run(.{
+        .allocator = it.alloc,
+        .argv = argv,
+        .max_output_bytes = 64 * 1024 * 1024,
+    }) catch return it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot run command '{s}'", .{cmd}), 0);
+    if (capture) {
+        return Value{ .string = result.stdout };
+    }
+    const code: i64 = switch (result.term) {
+        .Exited => |c| @intCast(c),
+        else => -1,
+    };
+    return Value{ .integer = code };
+}
+
+pub fn shellExec(it: *Interp, cmd: []const u8) !i64 {
+    const v = try runShell(it, cmd, false);
+    return v.integer;
+}
