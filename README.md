@@ -256,7 +256,9 @@ The declarative GUI API has two backends:
 - **Native (Windows):** `WINDOW` opens a real Win32 window; controls are
   created with automatic vertical layout that reflows on resize; button
   clicks invoke the handler SUB through a proper event loop. This is the
-  default backend when the interpreter is built for Windows.
+  default backend when the interpreter is built for Windows. The default
+  font is Arial 10pt (DPI-scaled), labels render transparently over the
+  window background, and `.BGCOLOR`/`.TEXTCOLOR` repaint live.
 - **Console (other platforms):** a form runtime that lays controls out in
   source order, prompts on the console, and runs button handlers in
   sequence.
@@ -274,7 +276,7 @@ Tab/Shift+Tab keyboard navigation between controls.
 
 | Statement | Native widget | Members |
 | --------- | ------------- | ------- |
-| `GUI.LABEL name` / `GUI.LABEL "text"` | STATIC | `.TEXT`, `.TEXTCOLOR`, `.BGCOLOR` |
+| `GUI.LABEL name` / `GUI.LABEL "text"` | STATIC | `.TEXT`, `.TEXTCOLOR`, `.BGCOLOR` (background blends with the window; custom colors repaint live) |
 | `GUI.TEXTBOX name, "prompt"` | EDIT | `.TEXT` |
 | `GUI.NUMBERBOX name, "prompt"` | EDIT (numeric) | `.TEXT`, `.VALUE` |
 | `GUI.TEXTAREA name, "prompt"` | multiline EDIT | `.TEXT` (multi-line) |
@@ -308,6 +310,9 @@ title.TEXTCOLOR = RED
 title.BGCOLOR = LIGHTGRAY
 title.TEXT = "Records loaded"
 ```
+
+A complete showcase of every control, container, color and handler is in
+[`examples/demogui.bas`](examples/demogui.bas).
 
 ```basic
 WINDOW "Student Registration"

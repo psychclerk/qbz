@@ -55,6 +55,8 @@ const LOGPIXELSY: i32 = 88;
 const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: usize = @bitCast(@as(isize, -4));
 const CLEARTYPE_QUALITY: u32 = 5;
+const BKMODE_TRANSPARENT: i32 = 1;
+const BKMODE_OPAQUE: i32 = 2;
 const COLOR_BTNFACE: i32 = 15;
 const WS_EX_CLIENTEDGE: u32 = 0x200;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
@@ -94,7 +96,7 @@ fn optFn(comptime T: type, module: usize, name: [*:0]const u8) ?T {
 }
 
 const w_user32 = comptimeWide("user32.dll");
-const face_classic = comptimeWide("MS Shell Dlg");
+const face_gui = comptimeWide("Arial");
 
 extern "user32" fn GetSysColorBrush(index: i32) usize;
 
@@ -178,6 +180,7 @@ extern "gdi32" fn CreateFontW(
 ) usize;
 extern "gdi32" fn DeleteObject(obj: usize) i32;
 extern "gdi32" fn SetTextColor(hdc: usize, color: u32) i32;
+extern "gdi32" fn SetBkMode(hdc: usize, mode: i32) i32;
 extern "gdi32" fn SetBkColor(hdc: usize, color: u32) i32;
 extern "gdi32" fn CreateSolidBrush(color: u32) usize;
 extern "user32" fn IsDialogMessageW(hwnd: usize, msg: *MSG) i32;
@@ -289,13 +292,19 @@ fn scaled(base: i32) i32 {
     return @intFromFloat(@round(@as(f32, @floatFromInt(base)) * scale()));
 }
 
+/// Logical pixel height for a point size at the current DPI.
+fn pointHeight(pt: i32) i32 {
+    const dpi: i32 = @intCast(g_dpi);
+    return -@divTrunc(pt * dpi + 36, 72);
+}
+
 fn createFont() void {
     if (g_font != 0) {
         _ = DeleteObject(g_font);
         g_font = 0;
     }
     g_font = CreateFontW(
-        -scaled(12),
+        pointHeight(10),
         0,
         0,
         0,
@@ -308,7 +317,7 @@ fn createFont() void {
         0,
         CLEARTYPE_QUALITY,
         0,
-        &face_classic,
+        &face_gui,
     );
 }
 
@@ -568,15 +577,20 @@ fn wndProc(hwnd: usize, msg: u32, wparam: usize, lparam: isize) callconv(wndproc
         },
         WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX => {
             const is_edit_or_list = msg == WM_CTLCOLOREDIT or msg == WM_CTLCOLORLISTBOX;
-            if (findControl(@bitCast(lparam))) |ctrl| {
-                if (ctrl.fg_color) |fg| _ = SetTextColor(wparam, fg);
-                if (ctrl.bg_color) |bg| {
+            const ctrl = findControl(@bitCast(lparam));
+            if (ctrl) |c| {
+                if (c.fg_color) |fg| _ = SetTextColor(wparam, fg);
+            }
+            if (ctrl) |c| {
+                if (c.bg_color) |bg| {
+                    _ = SetBkMode(wparam, BKMODE_OPAQUE);
                     _ = SetBkColor(wparam, bg);
                     return @bitCast(@as(isize, @bitCast(brushFor(bg))));
                 }
             }
             if (is_edit_or_list) return DefWindowProcW(hwnd, msg, wparam, lparam);
-            return @bitCast(@as(isize, @intCast(GetSysColorBrush(COLOR_BTNFACE))));
+            _ = SetBkMode(wparam, BKMODE_TRANSPARENT);
+            return @bitCast(@as(isize, @bitCast(GetSysColorBrush(COLOR_BTNFACE))));
         },
         WM_DPICHANGED => {
             g_dpi = @as(u16, @truncate(wparam));
