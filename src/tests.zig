@@ -369,3 +369,21 @@ test "numeric edge cases produce errors not crashes" {
     try expectError("DIM x = 0 - 9223372036854775807 - 1\nPRINT -x\n");
     try expectOutput("PRINT 2 ^ 64\n", "18446744073709552000\n");
 }
+
+
+test "dir functions" {
+    try expectOutput(
+        \\DIR.CREATE("qbz_t_dir/sub")
+        \\PRINT DIR.EXISTS("qbz_t_dir/sub")
+        \\FILE.WRITE("qbz_t_dir/a.txt", "x")
+        \\DIM names = DIR.LIST("qbz_t_dir")
+        \\PRINT names.LENGTH
+        \\PRINT names[0]
+        \\PRINT names[1]
+        \\FILE.DELETE("qbz_t_dir/a.txt")
+        \\DIR.DELETE("qbz_t_dir/sub")
+        \\DIR.DELETE("qbz_t_dir")
+        \\PRINT DIR.EXISTS("qbz_t_dir")
+        \\
+    , "TRUE\n2\na.txt\nsub\nFALSE\n");
+}

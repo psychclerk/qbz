@@ -243,6 +243,23 @@ URL.DOWNLOAD("https://example.org/img.png", "img.png")
 Responses are DICTs with `status`, `ok`, `headers` and `body`. TLS (https)
 is supported through the standard library.
 
+### Directories
+
+```basic
+PRINT DIR.CWD()
+DIR.CHANGE("data")          ' change process working directory
+DIR.CREATE("logs/archive")  ' creates parents
+IF DIR.EXISTS("logs") THEN
+    DIM names = DIR.LIST("logs")   ' sorted LIST of entry names
+END IF
+DIR.DELETE("logs/archive")  ' removes an empty directory
+PRINT DIR.HOME()
+PRINT DIR.TEMP()
+```
+
+Missing directories report errors; `DIR.DELETE` of an absent directory is
+a no-op.
+
 ### Database (SQLite)
 
 ```basic

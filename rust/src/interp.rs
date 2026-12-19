@@ -1164,6 +1164,6 @@ pub fn namespaces_has(name: &str) -> bool {
     matches!(
         name,
         "string" | "math" | "date" | "time" | "rand" | "timer" | "env" | "file" | "json" | "csv"
-            | "shell" | "url" | "http" | "database" | "gui" | "console"
+            | "shell" | "url" | "http" | "database" | "gui" | "console" | "dir"
     )
 }

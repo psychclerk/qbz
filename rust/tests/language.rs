@@ -228,3 +228,16 @@ fn numeric_edge_cases_produce_errors_not_crashes() {
     expect_error("DIM x = 0 - 9223372036854775807 - 1\nPRINT -x\n");
     expect_output("PRINT 2 ^ 64\n", "18446744073709552000\n");
 }
+
+#[test]
+fn dir_functions() {
+    expect_output(
+        "DIR.CREATE(\"qbz_t_dir/sub\")\nPRINT DIR.EXISTS(\"qbz_t_dir/sub\")\nFILE.WRITE(\"qbz_t_dir/a.txt\", \"x\")\nDIM names = DIR.LIST(\"qbz_t_dir\")\nPRINT names.LENGTH\nPRINT names[0]\nPRINT names[1]\nFILE.DELETE(\"qbz_t_dir/a.txt\")\nDIR.DELETE(\"qbz_t_dir/sub\")\nDIR.DELETE(\"qbz_t_dir\")\nPRINT DIR.EXISTS(\"qbz_t_dir\")\nPRINT DIR.CWD() <> \"\"\nPRINT DIR.TEMP() <> \"\"\n",
+        "TRUE\n2\na.txt\nsub\nFALSE\nTRUE\nTRUE\n",
+    );
+}
+
+#[test]
+fn dir_delete_missing_is_ok() {
+    expect_output("DIR.DELETE(\"no_such_dir_qbz\")\nPRINT \"ok\"\n", "ok\n");
+}

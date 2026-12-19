@@ -466,6 +466,57 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value], line: u32) -> R<Value> 
                 Err(detail) => Err(it.throw(format!("download failed: {}", detail), line)),
             }
         }
+        "dir.cwd" => {
+            match std::env::current_dir() {
+                Ok(p) => Ok(Value::str(p.to_string_lossy().to_string())),
+                Err(_) => Err(it.throw("cannot determine current directory", line)),
+            }
+        }
+        "dir.change" => {
+            let path = want_str(it, args, 0, "DIR.CHANGE", line)?;
+            match std::env::set_current_dir(path.as_str()) {
+                Ok(_) => Ok(Value::Null),
+                Err(_) => Err(it.throw(format!("cannot change directory to '{}'", path), line)),
+            }
+        }
+        "dir.create" => {
+            let path = want_str(it, args, 0, "DIR.CREATE", line)?;
+            match std::fs::create_dir_all(path.as_str()) {
+                Ok(_) => Ok(Value::Null),
+                Err(_) => Err(it.throw(format!("cannot create directory '{}'", path), line)),
+            }
+        }
+        "dir.delete" => {
+            let path = want_str(it, args, 0, "DIR.DELETE", line)?;
+            match std::fs::remove_dir(path.as_str()) {
+                Ok(_) => Ok(Value::Null),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                Err(_) => Err(it.throw(format!("cannot delete directory '{}' (must be empty)", path), line)),
+            }
+        }
+        "dir.exists" => {
+            let path = want_str(it, args, 0, "DIR.EXISTS", line)?;
+            Ok(Value::Bool(std::fs::metadata(path.as_str()).map(|m| m.is_dir()).unwrap_or(false)))
+        }
+        "dir.list" => {
+            let path = want_str(it, args, 0, "DIR.LIST", line)?;
+            match std::fs::read_dir(path.as_str()) {
+                Ok(entries) => {
+                    let mut l = Vec::new();
+                    for entry in entries.flatten() {
+                        l.push(Value::str(entry.file_name().to_string_lossy().to_string()));
+                    }
+                    l.sort_by(value_less_than);
+                    Ok(Value::List(Rc::new(RefCell::new(l))))
+                }
+                Err(_) => Err(it.throw(format!("cannot open directory '{}'", path), line)),
+            }
+        }
+        "dir.home" => match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+            Ok(h) => Ok(Value::str(h)),
+            Err(_) => Err(it.throw("cannot determine the home directory", line)),
+        },
+        "dir.temp" => Ok(Value::str(std::env::temp_dir().to_string_lossy().to_string())),
         "database.open" => {
             let path = want_str(it, args, 0, "DATABASE.OPEN", line)?;
             crate::db::open(it, &path, line)
