@@ -60,6 +60,7 @@ pub const Control = struct {
     checked: bool = false,
     items: ?*ListVal = null,
     handler: ?[]const u8 = null,
+    hwnd: usize = 0,
 };
 
 pub const Value = union(enum) {

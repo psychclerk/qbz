@@ -249,12 +249,21 @@ WEND
 src.CLOSE()
 ```
 
-### GUI (console runtime)
+### GUI
 
-The declarative GUI API runs on a console form runtime: controls are laid
-out automatically in source order, prompts read from the console, and
-button handlers run when the button is reached. Control state is read and
-written through `.TEXT`, `.VALUE`, `.CHECKED` and `.ITEMS`.
+The declarative GUI API has two backends:
+
+- **Native (Windows):** `WINDOW` opens a real Win32 window; controls are
+  created with automatic vertical layout that reflows on resize; button
+  clicks invoke the handler SUB through a proper event loop. This is the
+  default backend when the interpreter is built for Windows.
+- **Console (other platforms):** a form runtime that lays controls out in
+  source order, prompts on the console, and runs button handlers in
+  sequence.
+
+Control state is read and written through `.TEXT`, `.VALUE`, `.CHECKED`
+and `.ITEMS` in both backends. Invalid numeric input re-prompts instead
+of aborting.
 
 ```basic
 WINDOW "Student Registration"
@@ -305,8 +314,7 @@ Circular includes are detected; duplicate includes are loaded once.
 
 - Bytecode compiler + VM (currently a tree-walking interpreter)
 - Full static type checker (declared types are checked dynamically)
-- Native (windowing) GUI backend — GUI currently runs on the console form
-  runtime described above
+- Native GUI backends for Linux/macOS (Windows has the Win32 backend)
 - `DATE`/`TIME` literal types beyond the namespace functions
 
 ## Project layout

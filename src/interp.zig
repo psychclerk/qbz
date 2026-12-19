@@ -6,6 +6,8 @@ const parser_mod = @import("parser.zig");
 const builtins = @import("runtime/builtins.zig");
 const console = @import("runtime/console.zig");
 const json = @import("runtime/json.zig");
+const gui = @import("runtime/gui.zig");
+const gui_native = @import("runtime/gui_native.zig");
 
 pub const Value = value.Value;
 pub const ListVal = value.ListVal;
@@ -80,7 +82,8 @@ pub const Interp = struct {
     color_fg: ?u8 = null,
     color_bg: ?u8 = null,
     start_ns: i128,
-    gui_noted: bool = false,
+    form: ?*gui.Form = null,
+    gui_depth: usize = 0,
     self_obj: ?*Instance = null,
     self_class: ?*const ast.ClassDef = null,
     out_buf: ?*std.ArrayList(u8) = null,
@@ -323,7 +326,14 @@ pub const Interp = struct {
                 _ = try builtins.shellExec(self, v.string);
             },
             .window_stmt => |w| {
-                try self.writeOut(try std.fmt.allocPrint(self.alloc, "\n=== {s} ===\n", .{w.title}));
+                if (comptime gui_native.available) {
+                    if (self.form == null) {
+                        self.form = try gui.Form.create(self.alloc);
+                    }
+                    self.form.?.title = w.title;
+                } else {
+                    try self.writeOut(try std.fmt.allocPrint(self.alloc, "\n=== {s} ===\n", .{w.title}));
+                }
             },
             .gui_block => |item| try self.execGuiItem(item, scope),
             .expr_stmt => |e| _ = try self.eval(e, scope),
@@ -336,9 +346,31 @@ pub const Interp = struct {
     }
 
     fn execGuiItem(self: *Interp, item: ast.GuiItem, scope: *Scope) anyerror!void {
+        if (comptime gui_native.available) {
+            if (self.form == null) {
+                self.form = try gui.Form.create(self.alloc);
+            }
+        }
         switch (item) {
-            .vertical => |children| try self.execStmts(children, scope),
+            .vertical => |children| {
+                self.gui_depth += 1;
+                try self.execStmts(children, scope);
+                self.gui_depth -= 1;
+                if (comptime gui_native.available) {
+                    if (self.gui_depth == 0) {
+                        if (self.form) |form| {
+                            self.form = null;
+                            gui_native.runForm(self, form);
+                        }
+                    }
+                }
+            },
             .label => |e| {
+                if (comptime gui_native.available) {
+                    const v = try self.eval(e, scope);
+                    try self.form.?.entries.append(.{ .kind = .label, .text = try self.formatValue(v) });
+                    return;
+                }
                 if (e.* == .ident) {
                     if (scope.get(e.ident)) |v| {
                         if (v == .control) {
@@ -354,6 +386,11 @@ pub const Interp = struct {
             },
             .control => |cd| try self.guiControl(cd, scope),
             .button => |b| {
+                if (comptime gui_native.available) {
+                    const caption_v = try self.eval(b.text, scope);
+                    try self.form.?.entries.append(.{ .kind = .button, .text = try self.formatValue(caption_v), .handler = b.handler });
+                    return;
+                }
                 const text_v = try self.eval(b.text, scope);
                 const label = try self.formatValue(text_v);
                 try self.writeOut(try std.fmt.allocPrint(self.alloc, "[{s}] press ENTER: ", .{label}));
@@ -375,6 +412,21 @@ pub const Interp = struct {
         }
     }
 
+    fn ctrlText(self: *Interp, ctrl: *value.Control) ![]const u8 {
+        if (ctrl.hwnd != 0 and comptime gui_native.available) {
+            return gui_native.getText(self.alloc, ctrl);
+        }
+        return ctrl.text;
+    }
+
+    fn ctrlSetText(self: *Interp, ctrl: *value.Control, text: []const u8) !void {
+        _ = self;
+        ctrl.text = text;
+        if (ctrl.hwnd != 0 and comptime gui_native.available) {
+            gui_native.setText(ctrl, text);
+        }
+    }
+
     fn guiControl(self: *Interp, cd: ast.ControlDecl, scope: *Scope) !void {
         const ctrl = try self.alloc.create(value.Control);
         ctrl.* = .{ .kind = switch (cd.kind) {
@@ -393,6 +445,34 @@ pub const Interp = struct {
             try scope.declare(cd.name, ctrl_v);
         }
 
+        if (comptime gui_native.available) {
+            const form = self.form.?;
+            var prompt: []const u8 = cd.name;
+            if (cd.arg) |pe| {
+                const pv = try self.eval(pe, scope);
+                prompt = try self.formatValue(pv);
+            }
+            ctrl.prompt = prompt;
+            switch (cd.kind) {
+                .label, .statusbar => try form.entries.append(.{ .kind = if (cd.kind == .label) .label else .statusbar, .ctrl = ctrl }),
+                .textbox, .numberbox => {
+                    try form.entries.append(.{ .kind = .prompt, .text = prompt });
+                    try form.entries.append(.{ .kind = if (cd.kind == .textbox) .textbox else .numberbox, .ctrl = ctrl });
+                },
+                .checkbox => try form.entries.append(.{ .kind = .checkbox, .ctrl = ctrl, .text = prompt }),
+                .dropdown, .radiobutton => try form.entries.append(.{ .kind = .dropdown, .ctrl = ctrl }),
+                .listbox => try form.entries.append(.{ .kind = .listbox, .ctrl = ctrl }),
+                .table => {
+                    if (cd.arg) |de| {
+                        const dv = try self.eval(de, scope);
+                        if (dv == .list) ctrl.items = dv.list;
+                    }
+                    try form.entries.append(.{ .kind = .table, .ctrl = ctrl });
+                },
+            }
+            return;
+        }
+
         switch (cd.kind) {
             .label => {},
             .textbox, .numberbox => {
@@ -402,15 +482,19 @@ pub const Interp = struct {
                     prompt = try self.formatValue(pv);
                 }
                 ctrl.prompt = prompt;
-                try self.writeOut(try std.fmt.allocPrint(self.alloc, "{s}: ", .{prompt}));
-                const input = self.readLine();
-                ctrl.text = input;
-                if (cd.kind == .numberbox) {
-                    if (input.len > 0) {
-                        ctrl.number = std.fmt.parseFloat(f64, input) catch
-                            return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is not a number", .{input}), cd.line);
+                var input: []const u8 = "";
+                while (true) {
+                    try self.writeOut(try std.fmt.allocPrint(self.alloc, "{s}: ", .{prompt}));
+                    input = self.readLine();
+                    if (cd.kind != .numberbox or input.len == 0) break;
+                    if (std.fmt.parseFloat(f64, input)) |f| {
+                        ctrl.number = f;
+                        break;
+                    } else |_| {
+                        try self.writeOut(try std.fmt.allocPrint(self.alloc, "  '{s}' is not a number, please try again.\n", .{input}));
                     }
                 }
+                ctrl.text = input;
             },
             .checkbox => {
                 var prompt: []const u8 = cd.name;
@@ -577,18 +661,22 @@ pub const Interp = struct {
                     .instance => |inst| try inst.fields.map.put(try self.alloc.dupe(u8, m.name), v),
                     .control => |ctrl| {
                         if (std.mem.eql(u8, m.name, "text")) {
-                            ctrl.text = try self.formatValue(v);
+                            try self.ctrlSetText(ctrl, try self.formatValue(v));
                             return;
                         }
                         if (std.mem.eql(u8, m.name, "value")) {
                             if (!v.isNumber()) return self.throwErr("control VALUE must be a number", line);
                             ctrl.number = v.asFloat();
-                            ctrl.text = try self.formatValue(v);
+                            try self.ctrlSetText(ctrl, try self.formatValue(v));
                             return;
                         }
                         if (std.mem.eql(u8, m.name, "checked")) {
                             if (v != .boolean) return self.throwErr("control CHECKED must be TRUE or FALSE", line);
-                            ctrl.checked = v.boolean;
+                            if (ctrl.hwnd != 0 and comptime gui_native.available) {
+                                gui_native.setChecked(ctrl, v.boolean);
+                            } else {
+                                ctrl.checked = v.boolean;
+                            }
                             return;
                         }
                         return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot set member '{s}' on a GUI control", .{m.name}), line);
@@ -784,14 +872,23 @@ pub const Interp = struct {
                 return self.throwErr(try std.fmt.allocPrint(self.alloc, "no field '{s}' in class {s}", .{ name, inst.class.name }), line);
             },
             .control => |ctrl| {
-                if (std.mem.eql(u8, name, "text")) return Value{ .string = ctrl.text };
+                if (std.mem.eql(u8, name, "text")) return Value{ .string = try self.ctrlText(ctrl) };
                 if (std.mem.eql(u8, name, "value")) {
-                    if (@floor(ctrl.number) == ctrl.number and @abs(ctrl.number) < 9.007199254740992e15) {
-                        return Value{ .integer = @intFromFloat(ctrl.number) };
+                    var number = ctrl.number;
+                    if (ctrl.hwnd != 0 and comptime gui_native.available) {
+                        const text = try self.ctrlText(ctrl);
+                        number = if (text.len > 0) (std.fmt.parseFloat(f64, text) catch 0) else 0;
                     }
-                    return Value{ .float = ctrl.number };
+                    if (@floor(number) == number and @abs(number) < 9.007199254740992e15) {
+                        return Value{ .integer = @intFromFloat(number) };
+                    }
+                    return Value{ .float = number };
                 }
-                if (std.mem.eql(u8, name, "checked")) return Value{ .boolean = ctrl.checked };
+                if (std.mem.eql(u8, name, "checked")) {
+                    if (ctrl.hwnd != 0 and comptime gui_native.available)
+                        return Value{ .boolean = gui_native.getChecked(ctrl) };
+                    return Value{ .boolean = ctrl.checked };
+                }
                 if (std.mem.eql(u8, name, "items")) {
                     const l = ListVal.create(self.alloc) catch return error.OutOfMemory;
                     if (ctrl.items) |items| try l.items.appendSlice(items.items.items);

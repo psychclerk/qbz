@@ -16,6 +16,10 @@ pub fn build(b: *std.Build) void {
         .file = b.path("vendor/sqlite/sqlite3.c"),
         .flags = &.{"-DSQLITE_THREADSAFE=1"},
     });
+    if (exe.root_module.resolved_target.?.result.os.tag == .windows) {
+        exe.linkSystemLibrary("user32");
+        exe.linkSystemLibrary("gdi32");
+    }
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
