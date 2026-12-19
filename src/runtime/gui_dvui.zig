@@ -87,8 +87,8 @@ fn runFormInner(it: *Interp, form: *Form) !void {
     }
 }
 
-fn colorTextOpts(colorref: u32) dvui.Options {
-    return .{ .color_text = .{ .color = dvuiColor(colorref) } };
+fn colorTextOpts(colorref: u32, id_extra: usize) dvui.Options {
+    return .{ .color_text = .{ .color = dvuiColor(colorref) }, .id_extra = id_extra };
 }
 
 fn frame(win: *dvui.Window, form: *Form) !?u32 {
@@ -112,7 +112,7 @@ fn buildUi(form: *Form) !void {
     var row_box: ?*dvui.BoxWidget = null;
     var row_open = false;
 
-    for (form.entries.items) |e| {
+    for (form.entries.items, 0..) |e, ei| {
         if (e.group != current_group or (row_open and e.kind != .prompt)) {
             if (row_box) |r| {
                 r.deinit();
@@ -144,11 +144,12 @@ fn buildUi(form: *Form) !void {
                         .expand = .horizontal,
                         .color_fill = .{ .color = if (bg) |x| dvuiColor(x) else white_color },
                         .margin = .{ .x = 0, .w = 0, .y = 2, .h = 2 },
+                        .id_extra = ei,
                     });
                     defer b.deinit();
-                    try dvui.labelNoFmt(@src(), text, if (fg) |x| colorTextOpts(x) else dvui.Options{});
+                    try dvui.labelNoFmt(@src(), text, if (fg) |x| colorTextOpts(x, ei) else .{ .id_extra = ei });
                 } else {
-                    try dvui.labelNoFmt(@src(), text, parent_opts);
+                    try dvui.labelNoFmt(@src(), text, parent_opts.override(.{ .id_extra = ei }));
                 }
             },
             .statusbar => {
@@ -158,21 +159,22 @@ fn buildUi(form: *Form) !void {
                     .expand = .horizontal,
                     .color_fill = .{ .color = if (c.bg_color) |x| dvuiColor(x) else statusbar_gray },
                     .margin = .{ .x = 0, .w = 0, .y = 4, .h = 4 },
+                    .id_extra = ei,
                 });
                 defer b.deinit();
-                try dvui.labelNoFmt(@src(), c.text, if (c.fg_color) |x| colorTextOpts(x) else dvui.Options{});
+                try dvui.labelNoFmt(@src(), c.text, if (c.fg_color) |x| colorTextOpts(x, ei) else dvui.Options{ .id_extra = ei });
             },
             .prompt => {
-                row_box = try dvui.box(@src(), .horizontal, .{ .expand = .horizontal });
+                row_box = try dvui.box(@src(), .horizontal, .{ .expand = .horizontal, .id_extra = ei });
                 row_open = true;
-                try dvui.labelNoFmt(@src(), e.text, .{ .gravity_x = 0.0, .min_size_content = .{ .w = 90 } });
+                try dvui.labelNoFmt(@src(), e.text, .{ .gravity_x = 0.0, .min_size_content = .{ .w = 90 }, .id_extra = ei });
             },
             .textbox, .numberbox => {
                 const c = e.ctrl.?;
                 const st = try stateFor(it.alloc, c);
                 var te = try dvui.textEntry(@src(), .{
                     .text = .{ .buffer_dynamic = .{ .backing = &st.text_buf, .allocator = it.alloc } },
-                }, .{ .expand = .horizontal, .min_size_content = .{ .w = 140 } });
+                }, .{ .expand = .horizontal, .min_size_content = .{ .w = 140 }, .id_extra = ei });
                 c.text = try it.alloc.dupe(u8, te.getText());
                 te.deinit();
                 if (e.kind == .numberbox and c.text.len > 0) {
@@ -190,7 +192,7 @@ fn buildUi(form: *Form) !void {
                 var te = try dvui.textEntry(@src(), .{
                     .text = .{ .buffer_dynamic = .{ .backing = &st.text_buf, .allocator = it.alloc } },
                     .multiline = true,
-                }, .{ .expand = .horizontal, .min_size_content = .{ .h = 110, .w = 140 } });
+                }, .{ .expand = .horizontal, .min_size_content = .{ .h = 110, .w = 140 }, .id_extra = ei });
                 c.text = try it.alloc.dupe(u8, te.getText());
                 te.deinit();
                 if (row_open) {
@@ -201,7 +203,7 @@ fn buildUi(form: *Form) !void {
             },
             .checkbox => {
                 const c = e.ctrl.?;
-                _ = try dvui.checkbox(@src(), &c.checked, if (e.text.len > 0) e.text else null, .{});
+                _ = try dvui.checkbox(@src(), &c.checked, if (e.text.len > 0) e.text else null, .{ .id_extra = ei });
                 if (row_open) {
                     row_box.?.deinit();
                     row_box = null;
@@ -218,11 +220,11 @@ fn buildUi(form: *Form) !void {
                         entries[i] = try it.formatValue(item);
                     }
                     if (st.choice >= entries.len) st.choice = 0;
-                    if (try dvui.dropdown(@src(), entries, &st.choice, .{ .expand = .horizontal, .gravity_x = 1.0 })) {
+                    if (try dvui.dropdown(@src(), entries, &st.choice, .{ .expand = .horizontal, .gravity_x = 1.0, .id_extra = ei })) {
                         c.text = try it.alloc.dupe(u8, entries[st.choice]);
                     }
                 } else {
-                    try dvui.labelNoFmt(@src(), "(no choices)", parent_opts);
+                    try dvui.labelNoFmt(@src(), "(no choices)", parent_opts.override(.{ .id_extra = ei }));
                 }
                 if (row_open) {
                     row_box.?.deinit();
@@ -237,13 +239,14 @@ fn buildUi(form: *Form) !void {
                     .min_size_content = .{ .h = 110, .w = 140 },
                     .border = dvui.Rect.all(1),
                     .background = true,
+                    .id_extra = ei,
                 });
                 defer lb.deinit();
                 if (c.items) |items| {
                     const st = try stateFor(it.alloc, c);
                     for (items.items.items, 0..) |item, i| {
                         const text = try it.formatValue(item);
-                        if (try dvui.labelClick(@src(), "{s}", .{text}, .{ .expand = .horizontal })) {
+                        if (try dvui.labelClick(@src(), "{s}", .{text}, .{ .expand = .horizontal, .id_extra = i })) {
                             c.text = text;
                             st.select = @intCast(i);
                         }
@@ -257,7 +260,7 @@ fn buildUi(form: *Form) !void {
             },
             .progress => {
                 const c = e.ctrl.?;
-                try dvui.progress(@src(), .{ .dir = .horizontal, .percent = @floatCast(@max(0, @min(100, c.number)) / 100.0) }, .{ .expand = .horizontal });
+                try dvui.progress(@src(), .{ .dir = .horizontal, .percent = @floatCast(@max(0, @min(100, c.number)) / 100.0) }, .{ .expand = .horizontal, .id_extra = ei });
                 if (row_open) {
                     row_box.?.deinit();
                     row_box = null;
@@ -268,7 +271,7 @@ fn buildUi(form: *Form) !void {
                 const c = e.ctrl.?;
                 const st = try stateFor(it.alloc, c);
                 st.fraction = @floatCast(@max(0, @min(100, c.number)) / 100.0);
-                _ = try dvui.slider(@src(), .horizontal, &st.fraction, .{ .expand = .horizontal });
+                _ = try dvui.slider(@src(), .horizontal, &st.fraction, .{ .expand = .horizontal, .id_extra = ei });
                 c.number = st.fraction * 100.0;
                 if (row_open) {
                     row_box.?.deinit();
@@ -277,7 +280,7 @@ fn buildUi(form: *Form) !void {
                 }
             },
             .button => {
-                if (try dvui.button(@src(), e.text, .{}, .{ .expand = .horizontal })) {
+                if (try dvui.button(@src(), e.text, .{}, .{ .expand = .horizontal, .id_extra = ei })) {
                     if (e.handler) |handler| {
                         runHandler(it, handler);
                     }
