@@ -5,6 +5,7 @@ const json = @import("json.zig");
 const console = @import("console.zig");
 
 const Interp = interp_mod.Interp;
+const Rand = if (@hasDecl(std, "Random")) std.Random else std.rand;
 const Value = value.Value;
 const ListVal = value.ListVal;
 const DictVal = value.DictVal;
@@ -77,83 +78,92 @@ const Builtin = enum {
     gui_not_implemented,
 };
 
-const map = std.StaticStringMap(Builtin).initComptime(.{
-    .{ "string.upper", .string_upper },
-    .{ "string.lower", .string_lower },
-    .{ "string.trim", .string_trim },
-    .{ "string.left", .string_left },
-    .{ "string.right", .string_right },
-    .{ "string.mid", .string_mid },
-    .{ "string.length", .string_length },
-    .{ "string.find", .string_find },
-    .{ "string.replace", .string_replace },
-    .{ "string.split", .string_split },
-    .{ "string.join", .string_join },
-    .{ "string.repeat", .string_repeat },
-    .{ "string.reverse", .string_reverse },
-    .{ "string.tostring", .string_tostring },
-    .{ "math.abs", .math_abs },
-    .{ "math.sqrt", .math_sqrt },
-    .{ "math.pow", .math_pow },
-    .{ "math.floor", .math_floor },
-    .{ "math.ceil", .math_ceil },
-    .{ "math.round", .math_round },
-    .{ "math.min", .math_min },
-    .{ "math.max", .math_max },
-    .{ "math.sin", .math_sin },
-    .{ "math.cos", .math_cos },
-    .{ "math.tan", .math_tan },
-    .{ "rand.int", .rand_int },
-    .{ "rand.float", .rand_float },
-    .{ "rand.seed", .rand_seed },
-    .{ "date.today", .date_today },
-    .{ "date.year", .date_year },
-    .{ "date.month", .date_month },
-    .{ "date.day", .date_day },
-    .{ "date.format", .date_format },
-    .{ "time.now", .time_now },
-    .{ "time.hour", .time_hour },
-    .{ "time.minute", .time_minute },
-    .{ "time.second", .time_second },
-    .{ "time.format", .time_format },
-    .{ "timer.now", .timer_now },
-    .{ "env.exists", .env_exists },
-    .{ "env.delete", .env_delete },
-    .{ "env.all", .env_all },
-    .{ "file.read", .file_read },
-    .{ "file.write", .file_write },
-    .{ "file.append", .file_append },
-    .{ "file.exists", .file_exists },
-    .{ "file.delete", .file_delete },
-    .{ "file.copy", .file_copy },
-    .{ "file.move", .file_move },
-    .{ "file.size", .file_size },
-    .{ "file.mkdir", .file_mkdir },
-    .{ "file.list", .file_list },
-    .{ "json.parse", .json_parse },
-    .{ "json.stringify", .json_stringify },
-    .{ "json.validate", .json_validate },
-    .{ "json.read", .json_read },
-    .{ "json.write", .json_write },
-    .{ "csv.read", .csv_read },
-    .{ "csv.write", .csv_write },
-    .{ "shell.output", .shell_output },
-    .{ "shell.run", .shell_run },
-    .{ "url.get", .url_not_implemented },
-    .{ "url.post", .url_not_implemented },
-    .{ "url.put", .url_not_implemented },
-    .{ "url.delete", .url_not_implemented },
-    .{ "url.encode", .url_not_implemented },
-    .{ "url.decode", .url_not_implemented },
-    .{ "url.parse", .url_not_implemented },
-    .{ "url.download", .url_not_implemented },
-    .{ "http.get", .http_not_implemented },
-    .{ "database.open", .database_not_implemented },
-    .{ "gui.vertical", .gui_not_implemented },
-});
+const BuiltinEntry = struct { name: []const u8, id: Builtin };
+
+const builtin_table = [_]BuiltinEntry{
+    .{ .name = "string.upper", .id = .string_upper },
+    .{ .name = "string.lower", .id = .string_lower },
+    .{ .name = "string.trim", .id = .string_trim },
+    .{ .name = "string.left", .id = .string_left },
+    .{ .name = "string.right", .id = .string_right },
+    .{ .name = "string.mid", .id = .string_mid },
+    .{ .name = "string.length", .id = .string_length },
+    .{ .name = "string.find", .id = .string_find },
+    .{ .name = "string.replace", .id = .string_replace },
+    .{ .name = "string.split", .id = .string_split },
+    .{ .name = "string.join", .id = .string_join },
+    .{ .name = "string.repeat", .id = .string_repeat },
+    .{ .name = "string.reverse", .id = .string_reverse },
+    .{ .name = "string.tostring", .id = .string_tostring },
+    .{ .name = "math.abs", .id = .math_abs },
+    .{ .name = "math.sqrt", .id = .math_sqrt },
+    .{ .name = "math.pow", .id = .math_pow },
+    .{ .name = "math.floor", .id = .math_floor },
+    .{ .name = "math.ceil", .id = .math_ceil },
+    .{ .name = "math.round", .id = .math_round },
+    .{ .name = "math.min", .id = .math_min },
+    .{ .name = "math.max", .id = .math_max },
+    .{ .name = "math.sin", .id = .math_sin },
+    .{ .name = "math.cos", .id = .math_cos },
+    .{ .name = "math.tan", .id = .math_tan },
+    .{ .name = "rand.int", .id = .rand_int },
+    .{ .name = "rand.float", .id = .rand_float },
+    .{ .name = "rand.seed", .id = .rand_seed },
+    .{ .name = "date.today", .id = .date_today },
+    .{ .name = "date.year", .id = .date_year },
+    .{ .name = "date.month", .id = .date_month },
+    .{ .name = "date.day", .id = .date_day },
+    .{ .name = "date.format", .id = .date_format },
+    .{ .name = "time.now", .id = .time_now },
+    .{ .name = "time.hour", .id = .time_hour },
+    .{ .name = "time.minute", .id = .time_minute },
+    .{ .name = "time.second", .id = .time_second },
+    .{ .name = "time.format", .id = .time_format },
+    .{ .name = "timer.now", .id = .timer_now },
+    .{ .name = "env.exists", .id = .env_exists },
+    .{ .name = "env.delete", .id = .env_delete },
+    .{ .name = "env.all", .id = .env_all },
+    .{ .name = "file.read", .id = .file_read },
+    .{ .name = "file.write", .id = .file_write },
+    .{ .name = "file.append", .id = .file_append },
+    .{ .name = "file.exists", .id = .file_exists },
+    .{ .name = "file.delete", .id = .file_delete },
+    .{ .name = "file.copy", .id = .file_copy },
+    .{ .name = "file.move", .id = .file_move },
+    .{ .name = "file.size", .id = .file_size },
+    .{ .name = "file.mkdir", .id = .file_mkdir },
+    .{ .name = "file.list", .id = .file_list },
+    .{ .name = "json.parse", .id = .json_parse },
+    .{ .name = "json.stringify", .id = .json_stringify },
+    .{ .name = "json.validate", .id = .json_validate },
+    .{ .name = "json.read", .id = .json_read },
+    .{ .name = "json.write", .id = .json_write },
+    .{ .name = "csv.read", .id = .csv_read },
+    .{ .name = "csv.write", .id = .csv_write },
+    .{ .name = "shell.output", .id = .shell_output },
+    .{ .name = "shell.run", .id = .shell_run },
+    .{ .name = "url.get", .id = .url_not_implemented },
+    .{ .name = "url.post", .id = .url_not_implemented },
+    .{ .name = "url.put", .id = .url_not_implemented },
+    .{ .name = "url.delete", .id = .url_not_implemented },
+    .{ .name = "url.encode", .id = .url_not_implemented },
+    .{ .name = "url.decode", .id = .url_not_implemented },
+    .{ .name = "url.parse", .id = .url_not_implemented },
+    .{ .name = "url.download", .id = .url_not_implemented },
+    .{ .name = "http.get", .id = .http_not_implemented },
+    .{ .name = "database.open", .id = .database_not_implemented },
+    .{ .name = "gui.vertical", .id = .gui_not_implemented },
+};
+
+fn lookupBuiltin(name: []const u8) ?Builtin {
+    for (builtin_table) |e| {
+        if (std.mem.eql(u8, e.name, name)) return e.id;
+    }
+    return null;
+}
 
 pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
-    const b = map.get(name) orelse {
+    const b = lookupBuiltin(name) orelse {
         return it.throwErr(try std.fmt.allocPrint(it.alloc, "unknown function '{s}'", .{name}), 0);
     };
     return switch (b) {
@@ -295,7 +305,7 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
         .rand_float => Value{ .float = it.prng.random().float(f64) },
         .rand_seed => blk: {
             const n = try wantInt(it, args, 0, "RAND.SEED");
-            it.prng = std.Random.DefaultPrng.init(@bitCast(n));
+            it.prng = Rand.DefaultPrng.init(@bitCast(n));
             break :blk Value.nul;
         },
         .date_today => Value{ .date = todayUtc() },
@@ -373,7 +383,7 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
         .file_write => blk: {
             const path = try wantStr(it, args, 0, "FILE.WRITE");
             const data = try it.formatValue(try wantArg(it, args, 1, "FILE.WRITE"));
-            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+            writeTextFile(path, data) catch
                 break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
             break :blk Value.nul;
         },
@@ -465,7 +475,7 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
             const path = try wantStr(it, args, 0, "JSON.WRITE");
             const v = try wantArg(it, args, 1, "JSON.WRITE");
             const data = try json.stringify(it.alloc, v);
-            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+            writeTextFile(path, data) catch
                 break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
             break :blk Value.nul;
         },
@@ -479,7 +489,7 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
             const path = try wantStr(it, args, 0, "CSV.WRITE");
             const rows = try wantList(it, args, 1, "CSV.WRITE");
             const data = try csvStringify(it, rows);
-            std.fs.cwd().writeFile(.{ .sub_path = path, .data = data }) catch
+            writeTextFile(path, data) catch
                 break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
             break :blk Value.nul;
         },
@@ -580,6 +590,12 @@ fn replaceAll(alloc: std.mem.Allocator, s: []const u8, old: []const u8, new: []c
         }
     }
     return out.items;
+}
+
+fn writeTextFile(path: []const u8, data: []const u8) !void {
+    const f = try std.fs.cwd().createFile(path, .{});
+    defer f.close();
+    try f.writeAll(data);
 }
 
 fn doesPathExist(path: []const u8) bool {

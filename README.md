@@ -249,4 +249,4 @@ zig build test       # unit + end-to-end tests
 ./tests/run_tests.sh # run every example program
 ```
 
-Requires Zig 0.14.x.
+Requires Zig 0.13.x or 0.14.x (Windows, Linux and macOS).

@@ -208,7 +208,7 @@ pub const Lexer = struct {
         while (self.pos < self.src.len and (std.ascii.isAlphanumeric(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
         const raw = self.src[start..self.pos];
         const lower = try std.ascii.allocLowerString(self.alloc, raw);
-        const kind = keywordMap().get(lower) orelse .ident;
+        const kind = keywordKind(lower) orelse .ident;
         try self.tokens.append(.{ .kind = kind, .text = lower, .line = self.line });
     }
 
@@ -317,57 +317,64 @@ pub const Lexer = struct {
     }
 };
 
-fn keywordMap() std.StaticStringMap(Kind) {
-    return .initComptime(.{
-        .{ "dim", .kw_dim },
-        .{ "let", .kw_let },
-        .{ "const", .kw_const },
-        .{ "if", .kw_if },
-        .{ "then", .kw_then },
-        .{ "elseif", .kw_elseif },
-        .{ "else", .kw_else },
-        .{ "end", .kw_end },
-        .{ "select", .kw_select },
-        .{ "case", .kw_case },
-        .{ "to", .kw_to },
-        .{ "step", .kw_step },
-        .{ "for", .kw_for },
-        .{ "each", .kw_each },
-        .{ "next", .kw_next },
-        .{ "while", .kw_while },
-        .{ "wend", .kw_wend },
-        .{ "do", .kw_do },
-        .{ "loop", .kw_loop },
-        .{ "exit", .kw_exit },
-        .{ "sub", .kw_sub },
-        .{ "function", .kw_function },
-        .{ "return", .kw_return },
-        .{ "print", .kw_print },
-        .{ "input", .kw_input },
-        .{ "cls", .kw_cls },
-        .{ "locate", .kw_locate },
-        .{ "color", .kw_color },
-        .{ "and", .kw_and },
-        .{ "or", .kw_or },
-        .{ "not", .kw_not },
-        .{ "mod", .kw_mod },
-        .{ "new", .kw_new },
-        .{ "class", .kw_class },
-        .{ "try", .kw_try },
-        .{ "catch", .kw_catch },
-        .{ "include", .kw_include },
-        .{ "import", .kw_import },
-        .{ "true", .kw_true },
-        .{ "false", .kw_false },
-        .{ "as", .kw_as },
-        .{ "in", .kw_in },
-        .{ "reset", .kw_reset },
-        .{ "parse", .kw_parse },
-        .{ "shell", .kw_shell },
-        .{ "window", .kw_window },
-        .{ "module", .kw_module },
-        .{ "gui", .kw_gui },
-    });
+const KeywordEntry = struct { name: []const u8, kind: Kind };
+
+const keywords = [_]KeywordEntry{
+    .{ .name = "dim", .kind = .kw_dim },
+    .{ .name = "let", .kind = .kw_let },
+    .{ .name = "const", .kind = .kw_const },
+    .{ .name = "if", .kind = .kw_if },
+    .{ .name = "then", .kind = .kw_then },
+    .{ .name = "elseif", .kind = .kw_elseif },
+    .{ .name = "else", .kind = .kw_else },
+    .{ .name = "end", .kind = .kw_end },
+    .{ .name = "select", .kind = .kw_select },
+    .{ .name = "case", .kind = .kw_case },
+    .{ .name = "to", .kind = .kw_to },
+    .{ .name = "step", .kind = .kw_step },
+    .{ .name = "for", .kind = .kw_for },
+    .{ .name = "each", .kind = .kw_each },
+    .{ .name = "next", .kind = .kw_next },
+    .{ .name = "while", .kind = .kw_while },
+    .{ .name = "wend", .kind = .kw_wend },
+    .{ .name = "do", .kind = .kw_do },
+    .{ .name = "loop", .kind = .kw_loop },
+    .{ .name = "exit", .kind = .kw_exit },
+    .{ .name = "sub", .kind = .kw_sub },
+    .{ .name = "function", .kind = .kw_function },
+    .{ .name = "return", .kind = .kw_return },
+    .{ .name = "print", .kind = .kw_print },
+    .{ .name = "input", .kind = .kw_input },
+    .{ .name = "cls", .kind = .kw_cls },
+    .{ .name = "locate", .kind = .kw_locate },
+    .{ .name = "color", .kind = .kw_color },
+    .{ .name = "and", .kind = .kw_and },
+    .{ .name = "or", .kind = .kw_or },
+    .{ .name = "not", .kind = .kw_not },
+    .{ .name = "mod", .kind = .kw_mod },
+    .{ .name = "new", .kind = .kw_new },
+    .{ .name = "class", .kind = .kw_class },
+    .{ .name = "try", .kind = .kw_try },
+    .{ .name = "catch", .kind = .kw_catch },
+    .{ .name = "include", .kind = .kw_include },
+    .{ .name = "import", .kind = .kw_import },
+    .{ .name = "true", .kind = .kw_true },
+    .{ .name = "false", .kind = .kw_false },
+    .{ .name = "as", .kind = .kw_as },
+    .{ .name = "in", .kind = .kw_in },
+    .{ .name = "reset", .kind = .kw_reset },
+    .{ .name = "parse", .kind = .kw_parse },
+    .{ .name = "shell", .kind = .kw_shell },
+    .{ .name = "window", .kind = .kw_window },
+    .{ .name = "module", .kind = .kw_module },
+    .{ .name = "gui", .kind = .kw_gui },
+};
+
+fn keywordKind(lower: []const u8) ?Kind {
+    for (keywords) |e| {
+        if (std.mem.eql(u8, e.name, lower)) return e.kind;
+    }
+    return null;
 }
 
 test "basic tokens" {

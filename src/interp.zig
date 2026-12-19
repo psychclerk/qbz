@@ -62,6 +62,8 @@ pub const Scope = struct {
     }
 };
 
+const Rand = if (@hasDecl(std, "Random")) std.Random else std.rand;
+
 pub const Interp = struct {
     alloc: std.mem.Allocator,
     out: std.fs.File.Writer,
@@ -74,7 +76,7 @@ pub const Interp = struct {
     depth: usize = 0,
     err_msg: []const u8 = "unknown error",
     err_line: u32 = 0,
-    prng: std.Random.DefaultPrng,
+    prng: Rand.DefaultPrng,
     color_fg: ?u8 = null,
     color_bg: ?u8 = null,
     start_ns: i128,
@@ -95,7 +97,7 @@ pub const Interp = struct {
             .classes = std.StringHashMap(*const ast.ClassDef).init(alloc),
             .modules = std.StringHashMap(*const ast.ModuleDef).init(alloc),
             .globals = globals,
-            .prng = std.Random.DefaultPrng.init(seed),
+            .prng = Rand.DefaultPrng.init(seed),
             .start_ns = std.time.nanoTimestamp(),
         };
     }
@@ -1154,21 +1156,16 @@ fn parseInputValue(raw: []const u8) Value {
     return .{ .string = raw };
 }
 
-pub const namespaces = std.StaticStringMap(void).initComptime(.{
-    .{ "string", {} },
-    .{ "math", {} },
-    .{ "date", {} },
-    .{ "time", {} },
-    .{ "rand", {} },
-    .{ "timer", {} },
-    .{ "env", {} },
-    .{ "file", {} },
-    .{ "json", {} },
-    .{ "csv", {} },
-    .{ "shell", {} },
-    .{ "url", {} },
-    .{ "http", {} },
-    .{ "database", {} },
-    .{ "gui", {} },
-    .{ "console", {} },
-});
+pub const namespaces = struct {
+    const names = [_][]const u8{
+        "string", "math", "date", "time", "rand", "timer", "env", "file", "json", "csv",
+        "shell",  "url",  "http", "database", "gui", "console",
+    };
+
+    pub fn has(name: []const u8) bool {
+        for (names) |n| {
+            if (std.mem.eql(u8, n, name)) return true;
+        }
+        return false;
+    }
+};
