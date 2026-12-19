@@ -55,6 +55,10 @@ const LOGPIXELSY: i32 = 88;
 const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: usize = @bitCast(@as(isize, -4));
 const CLEARTYPE_QUALITY: u32 = 5;
+const COLOR_BTNFACE: i32 = 15;
+const WS_EX_CLIENTEDGE: u32 = 0x200;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
+const WM_CTLCOLORBTN: u32 = 0x0135;
 const FW_NORMAL: i32 = 400;
 const CS_HREDRAW: u32 = 0x0001;
 const CS_VREDRAW: u32 = 0x0002;
@@ -70,7 +74,9 @@ fn optFn(comptime T: type, module: usize, name: [*:0]const u8) ?T {
 }
 
 const w_user32 = comptimeWide("user32.dll");
-const face_segoe = comptimeWide("Segoe UI");
+const face_classic = comptimeWide("MS Shell Dlg");
+
+extern "user32" fn GetSysColorBrush(index: i32) usize;
 
 const POINT = extern struct { x: i32, y: i32 };
 const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
@@ -229,7 +235,7 @@ fn createFont() void {
         g_font = 0;
     }
     g_font = CreateFontW(
-        -scaled(16),
+        -scaled(12),
         0,
         0,
         0,
@@ -242,7 +248,7 @@ fn createFont() void {
         0,
         CLEARTYPE_QUALITY,
         0,
-        &face_segoe,
+        &face_classic,
     );
 }
 
@@ -259,7 +265,7 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
     wc.lpfnWndProc = &wndProc;
     wc.hInstance = hinstance;
     wc.hCursor = LoadCursorW(0, IDC_ARROW);
-    wc.hbrBackground = GetStockObject(COLOR_WINDOW + 1);
+    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
     wc.lpszClassName = &class_wide;
     _ = RegisterClassExW(&wc);
 
@@ -307,11 +313,11 @@ fn createControls(it: *Interp, form: *gui.Form) void {
     for (form.entries.items) |*e| {
         const hwnd: usize = switch (e.kind) {
             .label, .prompt, .statusbar => createChild(&cls_static, e.text, SS_LEFT),
-            .textbox => createChild(&cls_edit, "", ES_AUTOHSCROLL),
-            .numberbox => createChild(&cls_edit, "", ES_NUMBER | ES_AUTOHSCROLL),
+            .textbox => createChildEx(&cls_edit, "", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE),
+            .numberbox => createChildEx(&cls_edit, "", ES_NUMBER | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE),
             .checkbox => createChild(&cls_button, e.text, BS_AUTOCHECKBOX),
             .dropdown => blk: {
-                const h = createChild(&cls_combobox, "", CBS_DROPDOWNLIST);
+                const h = createChildEx(&cls_combobox, "", CBS_DROPDOWNLIST, WS_EX_CLIENTEDGE);
                 if (h != 0) {
                     if (e.ctrl) |ctrl| {
                         if (ctrl.items) |items| {
@@ -326,7 +332,7 @@ fn createControls(it: *Interp, form: *gui.Form) void {
                 break :blk h;
             },
             .listbox, .table => blk: {
-                const h = createChild(&cls_listbox, "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER);
+                const h = createChildEx(&cls_listbox, "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, WS_EX_CLIENTEDGE);
                 if (h != 0) {
                     if (e.ctrl) |ctrl| {
                         if (ctrl.items) |items| {
@@ -350,10 +356,14 @@ fn createControls(it: *Interp, form: *gui.Form) void {
 }
 
 fn createChild(comptime class: [*:0]const u16, text: []const u8, style: u32) usize {
+    return createChildEx(class, text, style, 0);
+}
+
+fn createChildEx(comptime class: [*:0]const u16, text: []const u8, style: u32, ex_style: u32) usize {
     if (g_interp == null or g_window == 0) return 0;
     const wtext = wide(g_interp.?.alloc, text);
     return CreateWindowExW(
-        0,
+        ex_style,
         class,
         if (wtext) |t| t.ptr else null,
         style | WS_CHILD | WS_VISIBLE,
@@ -440,6 +450,9 @@ fn wndProc(hwnd: usize, msg: u32, wparam: usize, lparam: isize) callconv(wndproc
         WM_CLOSE => {
             _ = DestroyWindow(hwnd);
             return 0;
+        },
+        WM_CTLCOLORSTATIC, WM_CTLCOLORBTN => {
+            return @bitCast(@as(isize, @intCast(GetSysColorBrush(COLOR_BTNFACE))));
         },
         WM_DPICHANGED => {
             g_dpi = @as(u16, @truncate(wparam));
