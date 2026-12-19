@@ -1,0 +1,252 @@
+# QBZ
+
+**QBZ** is a statically typed, structured BASIC language that combines the
+simplicity of QBASIC with selected features from Python and modern languages.
+It is implemented in Zig as a small compiler frontend plus a tree-walking
+interpreter (bytecode VM planned).
+
+- Source extension: `.bas`
+- No `GOTO`, `GOSUB`, or line numbers
+- Case-insensitive keywords and identifiers
+- Comments start with `'`
+
+## Quick start
+
+```bash
+zig build -Doptimize=ReleaseSafe
+./zig-out/bin/qbz run examples/hello.bas
+./zig-out/bin/qbz run examples/classes.bas
+./zig-out/bin/qbz repl
+```
+
+```basic
+' hello.bas
+DIM name AS STRING = "World"
+PRINT "Hello, ${name}!"
+```
+
+## Language tour
+
+### Variables, constants, types
+
+```basic
+DIM age AS INTEGER = 25
+DIM height AS FLOAT = 175.5
+DIM name AS STRING = "Aarav"
+DIM active AS BOOL = TRUE
+LET score = 95            ' type inferred
+CONST PI = 3.14159
+```
+
+Types: `INTEGER` (i64), `FLOAT` (f64), `STRING` (UTF-8), `BOOL`, `LIST`,
+`DICT`, `OBJECT`. Declared types are checked at assignment.
+
+### Strings
+
+```basic
+PRINT "Name: ${name}"         ' interpolation: variables, calls, expressions
+PRINT "literal \${not interpolated}"
+DIM doc = """                 ' triple-quoted multiline strings
+line one
+line two
+"""
+PRINT STRING.UPPER("quiet")   ' namespaces: STRING, MATH, DATE, TIME, ...
+PRINT 10 + _                  ' line continuation
+      20
+```
+
+### Control flow
+
+```basic
+IF age >= 18 THEN
+    PRINT "Adult"
+ELSEIF age >= 13 THEN
+    PRINT "Teenager"
+ELSE
+    PRINT "Child"
+END IF
+
+SELECT CASE age
+    CASE 18 TO 25 : PRINT "Young adult"
+    CASE ELSE : PRINT "Other"
+END SELECT
+
+FOR i = 1 TO 10 STEP 2
+    PRINT i
+NEXT i
+
+FOR EACH item IN items
+    PRINT item
+NEXT item
+
+WHILE running
+    EXIT WHILE
+WEND
+
+DO WHILE running
+    EXIT DO
+LOOP
+```
+
+### SUB and FUNCTION
+
+```basic
+SUB Greet(name AS STRING, greeting AS STRING = "Hello")
+    PRINT "${greeting}, ${name}"
+END SUB
+
+Greet("Anika")
+Greet(name: "Anika", greeting: "Welcome")   ' named arguments
+
+FUNCTION Add(a AS INTEGER, b AS INTEGER) AS INTEGER
+    RETURN a + b
+END FUNCTION
+```
+
+### Collections
+
+```basic
+DIM names AS LIST = ["Anika", "Aarav"]
+names.ADD("Kabir")
+names.SORT()
+PRINT names[0]
+PRINT names.LENGTH
+
+DIM person AS DICT
+person.ADD("name", "Anika")
+PRINT person["name"]
+PRINT person.age        ' dot access = string-key access
+```
+
+### Classes
+
+```basic
+CLASS Person
+    DIM name AS STRING
+    DIM age AS INTEGER
+
+    SUB Init(personName AS STRING, personAge AS INTEGER)
+        name = personName
+        age = personAge
+    END SUB
+
+    SUB Introduce()
+        PRINT "I am ${name}, age ${age}"
+    END SUB
+END CLASS
+
+DIM student = NEW Person("Anika", 10)
+student.Introduce()
+```
+
+### PARSE and errors
+
+```basic
+DIM age = PARSE("25" AS INTEGER)
+DIM data = PARSE(text AS JSON)
+DIM rows = PARSE(text AS CSV)
+
+TRY
+    DIM x = 10 / 0
+CATCH err
+    PRINT err.MESSAGE
+END TRY
+```
+
+`PARSE AS` supports `INTEGER`, `FLOAT`, `BOOL`, `STRING`, `JSON`, `CSV`.
+Invalid input raises a catchable runtime error (never a silent zero).
+
+### Console
+
+```basic
+PRINT "a"; "b"        ' semicolons separate; trailing ; suppresses newline
+INPUT "Age: ", age
+CLS
+LOCATE 5, 10
+COLOR YELLOW, BLUE
+PRINT "warning"
+COLOR RESET
+```
+
+Named colours: `BLACK` `BLUE` `GREEN` `CYAN` `RED` `MAGENTA` `BROWN`
+`LIGHTGRAY` `DARKGRAY` `LIGHTBLUE` `LIGHTGREEN` `LIGHTCYAN` `LIGHTRED`
+`LIGHTMAGENTA` `YELLOW` `WHITE` — plus the classic numeric palette `0`-`15`.
+Colours are also usable as constants (`PRINT YELLOW` renders `14`).
+
+### Standard library
+
+| Namespace | Functions |
+| --------- | --------- |
+| `STRING`  | `UPPER LOWER TRIM LEFT RIGHT MID LENGTH FIND REPLACE SPLIT JOIN REPEAT REVERSE TOSTRING` |
+| `MATH`    | `ABS SQRT POW FLOOR CEIL ROUND MIN MAX SIN COS TAN` + `PI`, `E` |
+| `DATE`    | `TODAY YEAR MONTH DAY FORMAT` |
+| `TIME`    | `NOW HOUR MINUTE SECOND FORMAT` |
+| `RAND`    | `INT FLOAT SEED` |
+| `TIMER`   | `NOW` (monotonic seconds) |
+| `ENV`     | `ENV(name)`, `ENV(name) = value`, `ENV.EXISTS ENV.DELETE ENV.ALL` |
+| `FILE`    | `READ WRITE APPEND EXISTS DELETE COPY MOVE SIZE MKDIR LIST` |
+| `JSON`    | `PARSE STRINGIFY VALIDATE READ WRITE` |
+| `CSV`     | `READ WRITE` (quoted fields, embedded newlines) |
+| `SHELL`   | `SHELL "cmd" [WAIT]`, `SHELL.OUTPUT`, `SHELL.RUN` |
+
+Notes: `STRING.MID` is 1-based (BASIC convention); `STRING.FIND` and list
+indices are 0-based. `ENV` writes affect the current session.
+
+### Modules and includes
+
+```basic
+INCLUDE "modules/math.bas"   ' source inclusion, relative path, .bas default
+
+MODULE StudentModule
+    SUB AddStudent(name AS STRING)
+        PRINT "Added ${name}"
+    END SUB
+END MODULE
+
+StudentModule.AddStudent("Anika")
+```
+
+Circular includes are detected; duplicate includes are loaded once.
+
+## Not yet implemented
+
+The spec (v0.6) lists these; they return clear "not implemented" errors today
+and are the planned next milestones:
+
+- Declarative GUI (`WINDOW`, `GUI.*`) — parsed and skipped with a notice
+- HTTP (`URL.*`) and SQLite (`DATABASE.*`)
+- Bytecode compiler + VM (currently a tree-walking interpreter)
+- Full static type checker (declared types are checked dynamically)
+- `DATE`/`TIME` literal types beyond the namespace functions
+
+## Project layout
+
+```
+qbz/
+├── build.zig
+├── src/
+│   ├── main.zig          CLI (run, repl, version)
+│   ├── token.zig         token kinds
+│   ├── lexer.zig         scanner: interpolation, triple strings, continuation
+│   ├── ast.zig           AST types
+│   ├── parser.zig        recursive-descent parser + INCLUDE expansion
+│   ├── value.zig         runtime values
+│   ├── interp.zig        tree-walking interpreter
+│   ├── tests.zig         end-to-end language tests
+│   └── runtime/
+│       ├── builtins.zig  standard library namespaces
+│       ├── console.zig   console/colour abstraction
+│       └── json.zig      JSON parser/stringifier
+├── examples/
+└── tests/run_tests.sh
+```
+
+## Development
+
+```bash
+zig build            # build the interpreter
+zig build test       # unit + end-to-end tests
+./tests/run_tests.sh # run every example program
+```
+
+Requires Zig 0.14.x.
