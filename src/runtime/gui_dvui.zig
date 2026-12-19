@@ -118,6 +118,13 @@ fn colorTextOpts(colorref: u32) dvui.Options {
 }
 
 fn frame(win: *dvui.Window, form: *Form) !?u32 {
+    try buildUi(form);
+    return try win.end(.{});
+}
+
+/// Builds one frame of widgets. All widget deinits must complete before
+/// win.end() runs, because end() clears dvui's current window.
+fn buildUi(form: *Form) !void {
     const it = g_interp.?;
 
     var scroll = try dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = .{ .name = .fill_window } });
@@ -310,8 +317,6 @@ fn frame(win: *dvui.Window, form: *Form) !?u32 {
 
     if (row_box) |r| r.deinit();
     if (group_box) |h| h.deinit();
-
-    return try win.end(.{});
 }
 
 fn runHandler(it: *Interp, handler: []const u8) void {
