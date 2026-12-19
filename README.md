@@ -156,6 +156,21 @@ END TRY
 `PARSE AS` supports `INTEGER`, `FLOAT`, `BOOL`, `STRING`, `JSON`, `CSV`.
 Invalid input raises a catchable runtime error (never a silent zero).
 
+### Type conversion
+
+`INT`, `FLOAT`, `STR`, `VAL`, `BOOL` and `TYPE` convert between the scalar
+types. Invalid conversions raise the same catchable runtime errors as
+`PARSE AS`:
+
+```basic
+PRINT INT(3.7)        ' 3 (truncates; string values are parsed first)
+PRINT FLOAT(7)        ' 7
+PRINT STR(42) + "!"   ' "42!" (same as STRING.TOSTRING)
+PRINT VAL("3.5") + 1  ' 4.5 (INTEGER if the text is integral, else FLOAT)
+PRINT BOOL(0)         ' FALSE (numbers: non-zero is TRUE; strings: TRUE/FALSE)
+PRINT TYPE(42)        ' INTEGER, FLOAT, STRING, BOOL, LIST, DICT, OBJECT, ...
+```
+
 ### Console
 
 ```basic
@@ -188,9 +203,158 @@ Colours are also usable as constants (`PRINT YELLOW` renders `14`).
 | `JSON`    | `PARSE STRINGIFY VALIDATE READ WRITE` |
 | `CSV`     | `READ WRITE` (quoted fields, embedded newlines) |
 | `SHELL`   | `SHELL "cmd" [WAIT]`, `SHELL.OUTPUT`, `SHELL.RUN` |
+| `URL`     | `GET POST PUT DELETE PARSE ENCODE DECODE DOWNLOAD` |
 
 Notes: `STRING.MID` is 1-based (BASIC convention); `STRING.FIND` and list
-indices are 0-based. `ENV` writes affect the current session.
+indices are 0-based. `ENV` writes affect the current session. HTTP response
+headers are exposed with lower-case names.
+
+### HTTP
+
+```basic
+DIM r = URL.GET("https://example.com")
+PRINT r.status          ' 200
+PRINT r.ok              ' TRUE
+PRINT r.body
+FOR EACH name IN r.headers.KEYS()
+    PRINT "${name}: ${r.headers[name]}"
+NEXT name
+
+DIM resp = URL.POST("https://example.org/api", "{\"x\": 1}")
+URL.DOWNLOAD("https://example.org/img.png", "img.png")
+```
+
+Responses are DICTs with `status`, `ok`, `headers` and `body`. TLS (https)
+is supported through the standard library.
+
+### Database (SQLite)
+
+```basic
+DIM db = DATABASE.OPEN("students.db")
+
+db.EXEC("CREATE TABLE students (id INTEGER, name TEXT)")
+db.EXEC("INSERT INTO students VALUES (?, ?)", [1, "Anika"])
+
+DIM rows = db.QUERY("SELECT * FROM students ORDER BY id")
+FOR EACH row IN rows
+    PRINT "${row.id}: ${row.name}"
+NEXT row
+
+db.BEGIN()
+db.ROLLBACK()   ' or db.COMMIT()
+db.CLOSE()
+```
+
+Parameterized queries are mandatory style: `?` placeholders bind LIST
+arguments (or separate arguments). Rows come back as DICTs keyed by column
+name. The SQLite amalgamation is vendored in `vendor/sqlite` and compiled
+into the interpreter (builds link libc).
+
+### File handles
+
+```basic
+DIM out = FILE.OPEN("log.txt", "write")   ' read | write | append
+out.WRITELINE("entry")
+out.CLOSE()
+
+DIM src = FILE.OPEN("log.txt")
+WHILE NOT src.EOF
+    PRINT src.READLINE()
+WEND
+src.CLOSE()
+```
+
+### GUI
+
+The declarative GUI API has two backends:
+
+- **DVUI (Windows, default):** `WINDOW` opens a GPU-accelerated window
+  through the [dvui](https://github.com/david-vanderson/dvui) immediate-mode
+  toolkit (SDL2, compiled from source and vendored under `vendor/dvui`).
+  Controls get automatic layout that reflows on resize, dvui's default
+  font and theme apply, and `.BGCOLOR`/`.TEXTCOLOR` are honored per
+  control. This backend is built with Zig 0.13.x, which the DVUI vendor
+  tree requires.
+- **Console (other platforms):** a form runtime that lays controls out in
+  source order, prompts on the console, and runs button handlers in
+  sequence.
+
+Control state is read and written through `.TEXT`, `.VALUE`, `.CHECKED`,
+`.ITEMS` and `.SELECT` in both backends. Every control name in a GUI
+block is registered before the block runs, so handlers can reference
+controls declared after the button. Invalid numeric input re-prompts
+instead of aborting.
+
+#### Controls
+
+| Statement | Widget | Members |
+| --------- | ------------- | ------- |
+| `GUI.LABEL name` / `GUI.LABEL "text"` | STATIC | `.TEXT`, `.TEXTCOLOR`, `.BGCOLOR` (background blends with the window; custom colors repaint live) |
+| `GUI.TEXTBOX name, "prompt"` | EDIT | `.TEXT` |
+| `GUI.NUMBERBOX name, "prompt"` | EDIT (numeric) | `.TEXT`, `.VALUE` |
+| `GUI.TEXTAREA name, "prompt"` | multiline EDIT | `.TEXT` (multi-line) |
+| `GUI.CHECKBOX name, "prompt"` | AUTOCHECKBOX | `.CHECKED` |
+| `GUI.DROPDOWN name, [items]` | COMBOBOX | `.TEXT`, `.SELECT`, `.ITEMS`, `.ADD .CLEAR .REMOVEAT` |
+| `GUI.RADIOBUTTON name, [items]` | COMBOBOX | as DROPDOWN |
+| `GUI.LISTBOX name, [items]` | LISTBOX | as DROPDOWN |
+| `GUI.TABLE name, rows` | LISTBOX | as LISTBOX |
+| `GUI.PROGRESS name, initial` | progress bar (0-100) | `.VALUE` |
+| `GUI.SLIDER name, initial` | trackbar (0-100) | `.VALUE` |
+| `GUI.STATUSBAR name` | STATIC | `.TEXT` |
+| `GUI.BUTTON "text", Handler` | BUTTON | runs `Handler` on click |
+
+#### Layout
+
+`GUI.VERTICAL ... GUI.END` stacks controls in source order and reflows
+on resize. `GUI.HORIZONTAL ... GUI.END` lays its direct children
+side-by-side in one row (equal widths), and nests inside vertical
+blocks. `PANEL` and `TABS` parse as vertical containers; `MENU` is
+accepted and ignored.
+
+#### Colors
+
+`.TEXTCOLOR` and `.BGCOLOR` accept the QBASIC palette names
+(`RED`, `LIGHTBLUE`, ...) or an `RRGGBB` integer (`0xFF8000`), and are
+honored live by the native backend:
+
+```basic
+GUI.LABEL title
+title.TEXTCOLOR = RED
+title.BGCOLOR = LIGHTGRAY
+title.TEXT = "Records loaded"
+```
+
+A complete showcase of every control, container, color and handler is in
+[`examples/demogui.bas`](examples/demogui.bas).
+
+```basic
+WINDOW "Student Registration"
+
+GUI.VERTICAL
+    GUI.LABEL "Student Registration"
+    GUI.TEXTBOX name, "Enter name"
+    GUI.NUMBERBOX age, "Enter age"
+    GUI.DROPDOWN grade, ["A", "B", "C"]
+    GUI.CHECKBOX active, "Active?"
+    GUI.BUTTON "Save", SaveStudent
+    GUI.LABEL status
+GUI.END
+
+SUB SaveStudent()
+    IF name.TEXT = "" THEN
+        COLOR RED
+        status.TEXT = "Please enter a name"
+        COLOR RESET
+        RETURN
+    END IF
+    COLOR GREEN
+    status.TEXT = "Student saved: ${name.TEXT}, age ${age.VALUE}"
+    COLOR RESET
+END SUB
+```
+
+`PANEL`, `TABS` and `MENU` parse as containers/no-ops in this runtime. A
+native windowing backend remains a roadmap item.
 
 ### Modules and includes
 
@@ -210,13 +374,9 @@ Circular includes are detected; duplicate includes are loaded once.
 
 ## Not yet implemented
 
-The spec (v0.6) lists these; they return clear "not implemented" errors today
-and are the planned next milestones:
-
-- Declarative GUI (`WINDOW`, `GUI.*`) — parsed and skipped with a notice
-- HTTP (`URL.*`) and SQLite (`DATABASE.*`)
 - Bytecode compiler + VM (currently a tree-walking interpreter)
 - Full static type checker (declared types are checked dynamically)
+- Native GUI backends for Linux/macOS (Windows has the DVUI backend)
 - `DATE`/`TIME` literal types beyond the namespace functions
 
 ## Project layout
@@ -236,6 +396,8 @@ qbz/
 │   └── runtime/
 │       ├── builtins.zig  standard library namespaces
 │       ├── console.zig   console/colour abstraction
+│       ├── http.zig      HTTP client (std.http based, 0.13/0.14)
+│       ├── database.zig  SQLite bindings (vendored amalgamation)
 │       └── json.zig      JSON parser/stringifier
 ├── examples/
 └── tests/run_tests.sh
@@ -249,4 +411,7 @@ zig build test       # unit + end-to-end tests
 ./tests/run_tests.sh # run every example program
 ```
 
-Requires Zig 0.14.x.
+Requires Zig 0.13.x (Windows, Linux and macOS). On Zig 0.14.x the same
+sources build after changing `build.zig.zon` to `.name = .qbz`; the DVUI
+GUI backend itself requires 0.13.x, and other platforms fall back to the
+console form runtime.
