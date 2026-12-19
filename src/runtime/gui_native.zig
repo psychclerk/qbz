@@ -204,6 +204,16 @@ fn enableDpiAwareness() void {
     _ = SetProcessDPIAware();
 }
 
+fn queryScreenDpi() u32 {
+    const hdc = GetDC(0);
+    if (hdc != 0) {
+        const d: u32 = @intCast(@max(96, GetDeviceCaps(hdc, LOGPIXELSY)));
+        _ = ReleaseDC(0, hdc);
+        return d;
+    }
+    return 96;
+}
+
 fn queryDpi(hwnd: usize) u32 {
     const user32 = GetModuleHandleW(&w_user32);
     if (user32 != 0) {
@@ -256,6 +266,7 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
     enableDpiAwareness();
     g_interp = it;
     g_form = form;
+    g_dpi = queryScreenDpi();
 
     const hinstance = GetModuleHandleW(null);
 
@@ -277,22 +288,23 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        440,
-        560,
+        scaled(440),
+        scaled(560),
         0,
         0,
         hinstance,
         null,
     );
-    if (hwnd == 0) return;
+    if (hwnd == 0) {
+        std.io.getStdErr().writer().print("GUI error: could not create window\n", .{}) catch {};
+        return;
+    }
     g_window = hwnd;
     g_dpi = queryDpi(hwnd);
     createFont();
-
     createControls(it, form);
     applyFont();
     relayout();
-    _ = MoveWindow(hwnd, CW_USEDEFAULT, CW_USEDEFAULT, scaled(440), scaled(560), TRUE);
 
     _ = ShowWindow(hwnd, SW_SHOW);
     _ = UpdateWindow(hwnd);
