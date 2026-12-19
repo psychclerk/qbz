@@ -104,13 +104,12 @@ fn setupFonts(alloc: std.mem.Allocator, win: *dvui.Window) !void {
         registered = true;
         break;
     }
-    const theme = dvui.themeGet();
     if (registered) {
-        theme.font_body = .{ .size = 10, .name = "Arial" };
-        theme.font_heading = .{ .size = 10, .name = "Arial" };
+        win.theme.font_body = .{ .size = 10, .name = "Arial" };
+        win.theme.font_heading = .{ .size = 10, .name = "Arial" };
     } else {
-        theme.font_body = theme.font_body.resize(10);
-        theme.font_heading = theme.font_heading.resize(10);
+        win.theme.font_body = win.theme.font_body.resize(10);
+        win.theme.font_heading = win.theme.font_heading.resize(10);
     }
 }
 
