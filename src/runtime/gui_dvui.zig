@@ -69,8 +69,6 @@ fn runFormInner(it: *Interp, form: *Form) !void {
     var win = try dvui.Window.init(@src(), it.alloc, backend.backend(), .{});
     defer win.deinit();
 
-    setupFonts(it.alloc, &win) catch {};
-
     main_loop: while (true) {
         const nstime = win.beginWait(backend.hasEvent());
         try win.begin(nstime);
@@ -86,30 +84,6 @@ fn runFormInner(it: *Interp, form: *Form) !void {
 
         const wait_event_micros = win.waitTime(end_micros, null);
         backend.waitEventTimeout(wait_event_micros);
-    }
-}
-
-/// Registers Arial (10pt) from the system fonts directory when available,
-/// falls back to dvui's bundled Noto Sans at 10pt.
-fn setupFonts(alloc: std.mem.Allocator, win: *dvui.Window) !void {
-    const candidates = [_][]const u8{
-        "C:\\Windows\\Fonts\\arial.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
-    };
-    var registered = false;
-    for (candidates) |path| {
-        const bytes = std.fs.cwd().readFileAlloc(alloc, path, 32 * 1024 * 1024) catch continue;
-        try win.font_bytes.put("Arial", .{ .ttf_bytes = bytes, .allocator = alloc });
-        registered = true;
-        break;
-    }
-    if (registered) {
-        win.theme.font_body = .{ .size = 10, .name = "Arial" };
-        win.theme.font_heading = .{ .size = 10, .name = "Arial" };
-    } else {
-        win.theme.font_body = win.theme.font_body.resize(10);
-        win.theme.font_heading = win.theme.font_heading.resize(10);
     }
 }
 
@@ -200,6 +174,7 @@ fn buildUi(form: *Form) !void {
                     .text = .{ .buffer_dynamic = .{ .backing = &st.text_buf, .allocator = it.alloc } },
                 }, .{ .expand = .horizontal, .min_size_content = .{ .w = 140 } });
                 c.text = try it.alloc.dupe(u8, te.getText());
+                te.deinit();
                 if (e.kind == .numberbox and c.text.len > 0) {
                     c.number = std.fmt.parseFloat(f64, c.text) catch c.number;
                 }
@@ -217,6 +192,7 @@ fn buildUi(form: *Form) !void {
                     .multiline = true,
                 }, .{ .expand = .horizontal, .min_size_content = .{ .h = 110, .w = 140 } });
                 c.text = try it.alloc.dupe(u8, te.getText());
+                te.deinit();
                 if (row_open) {
                     row_box.?.deinit();
                     row_box = null;

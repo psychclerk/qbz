@@ -271,10 +271,10 @@ The declarative GUI API has two backends:
 - **DVUI (Windows, default):** `WINDOW` opens a GPU-accelerated window
   through the [dvui](https://github.com/david-vanderson/dvui) immediate-mode
   toolkit (SDL2, compiled from source and vendored under `vendor/dvui`).
-  Controls get automatic layout that reflows on resize, the default font is
-  Arial 10pt (falling back to dvui's bundled Noto Sans), and
-  `.BGCOLOR`/`.TEXTCOLOR` are honored per control. This backend is built
-  with Zig 0.13.x, which the DVUI vendor tree requires.
+  Controls get automatic layout that reflows on resize, dvui's default
+  font and theme apply, and `.BGCOLOR`/`.TEXTCOLOR` are honored per
+  control. This backend is built with Zig 0.13.x, which the DVUI vendor
+  tree requires.
 - **Console (other platforms):** a form runtime that lays controls out in
   source order, prompts on the console, and runs button handlers in
   sequence.
