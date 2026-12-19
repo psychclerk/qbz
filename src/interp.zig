@@ -473,7 +473,7 @@ pub const Interp = struct {
     }
 
     fn ctrlText(self: *Interp, ctrl: *value.Control) ![]const u8 {
-        if (ctrl.hwnd != 0 and gui.windowed()) {
+        if (gui.windowed()) {
             return gui.getText(self.alloc, ctrl);
         }
         return ctrl.text;
@@ -482,7 +482,7 @@ pub const Interp = struct {
     fn ctrlSetText(self: *Interp, ctrl: *value.Control, text: []const u8) !void {
         _ = self;
         ctrl.text = text;
-        if (ctrl.hwnd != 0 and gui.windowed()) {
+        if (gui.windowed()) {
             gui.setText(ctrl, text);
         }
     }
@@ -801,7 +801,7 @@ pub const Interp = struct {
                         }
                         if (std.mem.eql(u8, m.name, "select")) {
                             if (v != .integer) return self.throwErr("control SELECT must be an index", line);
-                            if (ctrl.hwnd != 0 and gui.windowed()) {
+                            if (gui.windowed()) {
                                 gui.setSelect(ctrl, v.integer);
                             }
                             return;
@@ -810,7 +810,7 @@ pub const Interp = struct {
                             if (!v.isNumber()) return self.throwErr("control VALUE must be a number", line);
                             ctrl.number = v.asFloat();
                             const is_meter = ctrl.kind == .progress or ctrl.kind == .slider;
-                            if (gui.windowed() and is_meter and ctrl.hwnd != 0) {
+                            if (gui.windowed() and is_meter) {
                                 gui.setValue(ctrl, v.asFloat());
                             } else {
                                 try self.ctrlSetText(ctrl, try self.formatValue(v));
@@ -819,7 +819,7 @@ pub const Interp = struct {
                         }
                         if (std.mem.eql(u8, m.name, "checked")) {
                             if (v != .boolean) return self.throwErr("control CHECKED must be TRUE or FALSE", line);
-                            if (ctrl.hwnd != 0 and gui.windowed()) {
+                            if (gui.windowed()) {
                                 gui.setChecked(ctrl, v.boolean);
                             } else {
                                 ctrl.checked = v.boolean;
@@ -1026,7 +1026,7 @@ pub const Interp = struct {
                 if (std.mem.eql(u8, name, "text")) return Value{ .string = try self.ctrlText(ctrl) };
                 if (std.mem.eql(u8, name, "value")) {
                     var number = ctrl.number;
-                    if (ctrl.hwnd != 0 and gui.windowed()) {
+                    if (gui.windowed()) {
                         if (ctrl.kind == .progress or ctrl.kind == .slider) {
                             number = gui.getValue(ctrl);
                         } else {
@@ -1040,12 +1040,12 @@ pub const Interp = struct {
                     return Value{ .float = number };
                 }
                 if (std.mem.eql(u8, name, "checked")) {
-                    if (ctrl.hwnd != 0 and gui.windowed())
+                    if (gui.windowed())
                         return Value{ .boolean = gui.getChecked(ctrl) };
                     return Value{ .boolean = ctrl.checked };
                 }
                 if (std.mem.eql(u8, name, "select")) {
-                    if (ctrl.hwnd != 0 and gui.windowed())
+                    if (gui.windowed())
                         return Value{ .integer = gui.getSelect(ctrl) };
                     return Value{ .integer = -1 };
                 }
@@ -1739,14 +1739,21 @@ pub const Interp = struct {
     // ---------- formatting ----------
 
     pub fn formatValue(self: *Interp, v: Value) anyerror![]const u8 {
+        return self.formatValueAlloc(self.alloc, v);
+    }
+
+    /// Formats into the given allocator, for callers that only need the text
+    /// transiently (GUI rendering) and must not grow the interpreter arena
+    /// every frame.
+    pub fn formatValueAlloc(self: *Interp, alloc: std.mem.Allocator, v: Value) anyerror![]const u8 {
         return switch (v) {
-            .integer => |i| try std.fmt.allocPrint(self.alloc, "{d}", .{i}),
-            .float => |f| try std.fmt.allocPrint(self.alloc, "{d}", .{f}),
+            .integer => |i| try std.fmt.allocPrint(alloc, "{d}", .{i}),
+            .float => |f| try std.fmt.allocPrint(alloc, "{d}", .{f}),
             .string => |s| s,
             .boolean => |b| if (b) "TRUE" else "FALSE",
             .nul => "NULL",
             .list => |l| blk: {
-                var out = std.ArrayList(u8).init(self.alloc);
+                var out = std.ArrayList(u8).init(alloc);
                 try out.append('[');
                 for (l.items.items, 0..) |item, i| {
                     if (i > 0) try out.appendSlice(", ");
@@ -1756,7 +1763,7 @@ pub const Interp = struct {
                 break :blk out.items;
             },
             .dict => |d| blk: {
-                var out = std.ArrayList(u8).init(self.alloc);
+                var out = std.ArrayList(u8).init(alloc);
                 try out.append('{');
                 var it = d.map.iterator();
                 var first = true;
@@ -1770,12 +1777,12 @@ pub const Interp = struct {
                 try out.append('}');
                 break :blk out.items;
             },
-            .instance => |inst| try std.fmt.allocPrint(self.alloc, "<{s}>", .{inst.class.name}),
+            .instance => |inst| try std.fmt.allocPrint(alloc, "<{s}>", .{inst.class.name}),
             .file => "<FILE>",
             .db => "<DATABASE>",
             .control => |ctrl| ctrl.text,
-            .date => |d| try std.fmt.allocPrint(self.alloc, "{d:0>4}-{d:0>2}-{d:0>2}", .{ @as(u32, @intCast(d.year)), d.month, d.day }),
-            .time => |t| try std.fmt.allocPrint(self.alloc, "{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second }),
+            .date => |d| try std.fmt.allocPrint(alloc, "{d:0>4}-{d:0>2}-{d:0>2}", .{ @as(u32, @intCast(d.year)), d.month, d.day }),
+            .time => |t| try std.fmt.allocPrint(alloc, "{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second }),
         };
     }
 };

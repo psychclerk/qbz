@@ -100,6 +100,7 @@ fn frame(win: *dvui.Window, form: *Form) !?u32 {
 /// win.end() runs, because end() clears dvui's current window.
 fn buildUi(form: *Form) !void {
     const it = g_interp.?;
+    const warena = dvui.currentWindow().arena();
 
     var scroll = try dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = .{ .name = .fill_window } });
     defer scroll.deinit();
@@ -175,7 +176,7 @@ fn buildUi(form: *Form) !void {
                 var te = try dvui.textEntry(@src(), .{
                     .text = .{ .buffer_dynamic = .{ .backing = &st.text_buf, .allocator = it.alloc } },
                 }, .{ .expand = .horizontal, .min_size_content = .{ .w = 140 }, .id_extra = ei });
-                c.text = try it.alloc.dupe(u8, te.getText());
+                syncText(it, c, te.getText());
                 te.deinit();
                 if (e.kind == .numberbox and c.text.len > 0) {
                     c.number = std.fmt.parseFloat(f64, c.text) catch c.number;
@@ -193,7 +194,7 @@ fn buildUi(form: *Form) !void {
                     .text = .{ .buffer_dynamic = .{ .backing = &st.text_buf, .allocator = it.alloc } },
                     .multiline = true,
                 }, .{ .expand = .horizontal, .min_size_content = .{ .h = 110, .w = 140 }, .id_extra = ei });
-                c.text = try it.alloc.dupe(u8, te.getText());
+                syncText(it, c, te.getText());
                 te.deinit();
                 if (row_open) {
                     row_box.?.deinit();
@@ -214,10 +215,9 @@ fn buildUi(form: *Form) !void {
                 const c = e.ctrl.?;
                 const st = try stateFor(it.alloc, c);
                 if (c.items != null and c.items.?.items.items.len > 0) {
-                    const arena = dvui.currentWindow().arena();
-                    const entries = try arena.alloc([]const u8, c.items.?.items.items.len);
+                    const entries = try warena.alloc([]const u8, c.items.?.items.items.len);
                     for (c.items.?.items.items, 0..) |item, i| {
-                        entries[i] = try it.formatValue(item);
+                        entries[i] = try it.formatValueAlloc(warena, item);
                     }
                     if (st.choice >= entries.len) st.choice = 0;
                     if (try dvui.dropdown(@src(), entries, &st.choice, .{ .expand = .horizontal, .gravity_x = 1.0, .id_extra = ei })) {
@@ -245,9 +245,9 @@ fn buildUi(form: *Form) !void {
                 if (c.items) |items| {
                     const st = try stateFor(it.alloc, c);
                     for (items.items.items, 0..) |item, i| {
-                        const text = try it.formatValue(item);
+                        const text = try it.formatValueAlloc(warena, item);
                         if (try dvui.labelClick(@src(), "{s}", .{text}, .{ .expand = .horizontal, .id_extra = i })) {
-                            c.text = text;
+                            c.text = try it.alloc.dupe(u8, text);
                             st.select = @intCast(i);
                         }
                     }
@@ -296,6 +296,13 @@ fn buildUi(form: *Form) !void {
 
     if (row_box) |r| r.deinit();
     if (group_box) |h| h.deinit();
+}
+
+/// Copies the entry widget's current text into the control only when it
+/// changed, so handlers see live text without allocating every frame.
+fn syncText(it: *Interp, c: *Control, text: []const u8) void {
+    if (std.mem.eql(u8, c.text, text)) return;
+    c.text = it.alloc.dupe(u8, text) catch return;
 }
 
 fn runHandler(it: *Interp, handler: []const u8) void {
