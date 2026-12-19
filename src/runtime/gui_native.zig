@@ -50,6 +50,28 @@ const DEFAULT_GUI_FONT: i32 = 17;
 const IDC_ARROW: usize = 32512;
 const TRUE: i32 = 1;
 
+const WM_DPICHANGED: u32 = 0x02E0;
+const LOGPIXELSY: i32 = 88;
+const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: usize = @bitCast(@as(isize, -4));
+const CLEARTYPE_QUALITY: u32 = 5;
+const FW_NORMAL: i32 = 400;
+const CS_HREDRAW: u32 = 0x0001;
+const CS_VREDRAW: u32 = 0x0002;
+
+const dpi_context_fn = *const fn (usize) callconv(.C) i32;
+const dpi_window_fn = *const fn (usize) callconv(.C) u32;
+const dpi_awareness_fn = *const fn (i32) callconv(.C) i32;
+
+fn optFn(comptime T: type, module: usize, name: [*:0]const u8) ?T {
+    const p = GetProcAddress(module, name);
+    if (p == 0) return null;
+    return @ptrFromInt(p);
+}
+
+const w_user32 = comptimeWide("user32.dll");
+const face_segoe = comptimeWide("Segoe UI");
+
 const POINT = extern struct { x: i32, y: i32 };
 const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
@@ -106,6 +128,29 @@ extern "user32" fn MoveWindow(hwnd: usize, x: i32, y: i32, width: i32, height: i
 extern "user32" fn SendMessageW(hwnd: usize, msg: u32, wparam: usize, lparam: isize) isize;
 extern "user32" fn SetWindowTextW(hwnd: usize, text: [*:0]const u16) i32;
 extern "user32" fn GetWindowTextLengthW(hwnd: usize) i32;
+extern "user32" fn GetDC(hwnd: usize) usize;
+extern "user32" fn ReleaseDC(hwnd: usize, hdc: usize) i32;
+extern "user32" fn SetProcessDPIAware() i32;
+extern "kernel32" fn GetProcAddress(module: usize, name: [*:0]const u8) usize;
+extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) usize;
+extern "gdi32" fn GetDeviceCaps(hdc: usize, index: i32) i32;
+extern "gdi32" fn CreateFontW(
+    height: i32,
+    width: i32,
+    esc: i32,
+    orient: i32,
+    weight: i32,
+    italic: u32,
+    underline: u32,
+    strikeout: u32,
+    charset: u32,
+    out_prec: u32,
+    clip_prec: u32,
+    quality: u32,
+    pitch: u32,
+    face: ?[*:0]const u16,
+) usize;
+extern "gdi32" fn DeleteObject(obj: usize) i32;
 extern "user32" fn GetWindowTextW(hwnd: usize, buf: [*]u16, max: i32) i32;
 extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) usize;
 extern "gdi32" fn GetStockObject(object: i32) usize;
@@ -113,6 +158,9 @@ extern "gdi32" fn GetStockObject(object: i32) usize;
 var g_interp: ?*Interp = null;
 var g_form: ?*gui.Form = null;
 var g_window: usize = 0;
+var g_dpi: u32 = 96;
+var g_font: usize = 0;
+var dpi_enabled: bool = false;
 
 fn comptimeWide(comptime s: []const u8) [s.len:0]u16 {
     var out: [s.len:0]u16 = undefined;
@@ -132,7 +180,74 @@ fn wide(alloc: std.mem.Allocator, s: []const u8) ?[:0]u16 {
     return std.unicode.utf8ToUtf16LeAllocZ(alloc, s) catch null;
 }
 
+fn enableDpiAwareness() void {
+    if (dpi_enabled) return;
+    dpi_enabled = true;
+    const user32 = GetModuleHandleW(&w_user32);
+    if (user32 != 0) {
+        if (optFn(dpi_context_fn, user32, "SetProcessDpiAwarenessContext")) |f| {
+            if (f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0) return;
+        }
+    }
+    const shcore = LoadLibraryA("shcore.dll");
+    if (shcore != 0) {
+        if (optFn(dpi_awareness_fn, shcore, "SetProcessDpiAwareness")) |f| {
+            if (f(PROCESS_PER_MONITOR_DPI_AWARE) != 0) return;
+        }
+    }
+    _ = SetProcessDPIAware();
+}
+
+fn queryDpi(hwnd: usize) u32 {
+    const user32 = GetModuleHandleW(&w_user32);
+    if (user32 != 0) {
+        if (optFn(dpi_window_fn, user32, "GetDpiForWindow")) |f| {
+            const d = f(hwnd);
+            if (d != 0) return d;
+        }
+    }
+    const hdc = GetDC(hwnd);
+    if (hdc != 0) {
+        const d: u32 = @intCast(@max(96, GetDeviceCaps(hdc, LOGPIXELSY)));
+        _ = ReleaseDC(hwnd, hdc);
+        return d;
+    }
+    return 96;
+}
+
+fn scale() f32 {
+    return @as(f32, @floatFromInt(g_dpi)) / 96.0;
+}
+
+fn scaled(base: i32) i32 {
+    return @intFromFloat(@round(@as(f32, @floatFromInt(base)) * scale()));
+}
+
+fn createFont() void {
+    if (g_font != 0) {
+        _ = DeleteObject(g_font);
+        g_font = 0;
+    }
+    g_font = CreateFontW(
+        -scaled(16),
+        0,
+        0,
+        0,
+        FW_NORMAL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        CLEARTYPE_QUALITY,
+        0,
+        &face_segoe,
+    );
+}
+
 pub fn runForm(it: *Interp, form: *gui.Form) void {
+    enableDpiAwareness();
     g_interp = it;
     g_form = form;
 
@@ -140,6 +255,7 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
 
     var wc = std.mem.zeroes(WNDCLASSEXW);
     wc.cbSize = @sizeOf(WNDCLASSEXW);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = &wndProc;
     wc.hInstance = hinstance;
     wc.hCursor = LoadCursorW(0, IDC_ARROW);
@@ -164,10 +280,13 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
     );
     if (hwnd == 0) return;
     g_window = hwnd;
+    g_dpi = queryDpi(hwnd);
+    createFont();
 
     createControls(it, form);
     applyFont();
     relayout();
+    _ = MoveWindow(hwnd, CW_USEDEFAULT, CW_USEDEFAULT, scaled(440), scaled(560), TRUE);
 
     _ = ShowWindow(hwnd, SW_SHOW);
     _ = UpdateWindow(hwnd);
@@ -176,6 +295,10 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
     while (GetMessageW(&msg, 0, 0, 0) > 0) {
         _ = TranslateMessage(&msg);
         _ = DispatchMessageW(&msg);
+    }
+    if (g_font != 0) {
+        _ = DeleteObject(g_font);
+        g_font = 0;
     }
     g_window = 0;
 }
@@ -246,17 +369,16 @@ fn createChild(comptime class: [*:0]const u16, text: []const u8, style: u32) usi
 }
 
 fn applyFont() void {
-    const font = GetStockObject(DEFAULT_GUI_FONT);
-    if (font == 0) return;
+    if (g_font == 0) return;
     for (g_form.?.entries.items) |*e| {
         if (e.hwnd != 0) {
-            _ = SendMessageW(e.hwnd, WM_SETFONT, font, 1);
+            _ = SendMessageW(e.hwnd, WM_SETFONT, g_font, TRUE);
         }
     }
 }
 
 fn entryHeight(kind: gui.EntryKind) i32 {
-    return switch (kind) {
+    return scaled(switch (kind) {
         .label => 22,
         .prompt => 18,
         .textbox, .numberbox => 28,
@@ -265,21 +387,22 @@ fn entryHeight(kind: gui.EntryKind) i32 {
         .listbox, .table => 120,
         .button => 32,
         .statusbar => 24,
-    };
+    });
 }
 
 fn relayout() void {
     if (g_window == 0 or g_form == null) return;
     var rc = std.mem.zeroes(RECT);
     _ = GetClientRect(g_window, &rc);
-    const margin: i32 = 12;
+    const margin = scaled(12);
+    const gap = scaled(6);
     const width: i32 = @max(40, rc.right - rc.left - 2 * margin);
     var y: i32 = margin;
     for (g_form.?.entries.items) |*e| {
         if (e.hwnd == 0) continue;
         const h = entryHeight(e.kind);
         _ = MoveWindow(e.hwnd, margin, y, width, h, TRUE);
-        y += h + 6;
+        y += h + gap;
     }
 }
 
@@ -316,6 +439,17 @@ fn wndProc(hwnd: usize, msg: u32, wparam: usize, lparam: isize) callconv(wndproc
         },
         WM_CLOSE => {
             _ = DestroyWindow(hwnd);
+            return 0;
+        },
+        WM_DPICHANGED => {
+            g_dpi = @as(u16, @truncate(wparam));
+            createFont();
+            applyFont();
+            relayout();
+            if (lparam != 0) {
+                const suggested: *align(1) const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                _ = MoveWindow(hwnd, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, TRUE);
+            }
             return 0;
         },
         WM_DESTROY => {
