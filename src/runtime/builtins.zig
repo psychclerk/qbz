@@ -263,7 +263,11 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
         .math_abs => blk: {
             const v = try wantArg(it, args, 0, "MATH.ABS");
             break :blk switch (v) {
-                .integer => |i| Value{ .integer = if (i < 0) -i else i },
+                .integer => |i| blk2: {
+                    if (i == std.math.minInt(i64))
+                        break :blk2 it.throwErr("integer overflow", 0);
+                    break :blk2 Value{ .integer = if (i < 0) -i else i };
+                },
                 .float => |f| Value{ .float = @abs(f) },
                 else => it.throwErr("MATH.ABS requires a number", 0),
             };
@@ -281,7 +285,11 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
             const v = try wantArg(it, args, 0, "MATH.FLOOR");
             break :blk switch (v) {
                 .integer => v,
-                .float => |f| Value{ .integer = @intFromFloat(@floor(f)) },
+                .float => |f| blk2: {
+                    const i = value.Value.safeIntFromFloat(@floor(f)) orelse
+                        break :blk2 it.throwErr("value out of range for INTEGER", 0);
+                    break :blk2 Value{ .integer = i };
+                },
                 else => it.throwErr("MATH.FLOOR requires a number", 0),
             };
         },
@@ -289,7 +297,11 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
             const v = try wantArg(it, args, 0, "MATH.CEIL");
             break :blk switch (v) {
                 .integer => v,
-                .float => |f| Value{ .integer = @intFromFloat(@ceil(f)) },
+                .float => |f| blk2: {
+                    const i = value.Value.safeIntFromFloat(@ceil(f)) orelse
+                        break :blk2 it.throwErr("value out of range for INTEGER", 0);
+                    break :blk2 Value{ .integer = i };
+                },
                 else => it.throwErr("MATH.CEIL requires a number", 0),
             };
         },
@@ -619,7 +631,8 @@ fn wantInt(it: *Interp, args: []Value, i: usize, who: []const u8) !i64 {
     const v = try wantArg(it, args, i, who);
     return switch (v) {
         .integer => |n| n,
-        .float => |f| @intFromFloat(@trunc(f)),
+        .float => |f| value.Value.safeIntFromFloat(@trunc(f)) orelse
+            it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} argument {d} is out of range for an integer", .{ who, i + 1 }), 0),
         else => it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} expects an integer for argument {d}", .{ who, i + 1 }), 0),
     };
 }
@@ -652,7 +665,8 @@ fn minMax(it: *Interp, args: []Value, is_min: bool) !Value {
     const b = args[1].asFloat();
     const result = if (is_min) @min(a, b) else @max(a, b);
     if (args[0] == .integer and args[1] == .integer) {
-        return Value{ .integer = @intFromFloat(result) };
+        const i = value.Value.safeIntFromFloat(result) orelse return Value{ .float = result };
+        return Value{ .integer = i };
     }
     return Value{ .float = result };
 }

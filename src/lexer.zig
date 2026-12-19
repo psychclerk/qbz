@@ -360,6 +360,7 @@ const keywords = [_]KeywordEntry{
     .{ .name = "import", .kind = .kw_import },
     .{ .name = "true", .kind = .kw_true },
     .{ .name = "false", .kind = .kw_false },
+    .{ .name = "null", .kind = .kw_null },
     .{ .name = "as", .kind = .kw_as },
     .{ .name = "in", .kind = .kw_in },
     .{ .name = "reset", .kind = .kw_reset },

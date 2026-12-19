@@ -118,7 +118,7 @@ pub const Stmt = union(enum) {
     print_stmt: struct { parts: []const *const Expr, newline: bool },
     input_stmt: struct { prompt: ?*const Expr, var_name: []const u8, line: u32 },
     cls_stmt,
-    locate_stmt: struct { row: *const Expr, col: *const Expr },
+    locate_stmt: struct { row: *const Expr, col: *const Expr, line: u32 },
     color_stmt: struct { fg: ?*const Expr, bg: ?*const Expr, reset: bool },
     try_stmt: struct { body: []const Stmt, catch_var: []const u8, catch_body: []const Stmt },
     include_stmt: struct { path: []const u8, line: u32 },

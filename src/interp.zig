@@ -287,7 +287,34 @@ pub const Interp = struct {
                     try self.writeOut(text);
                 }
                 const raw = self.readLine();
-                const parsed = parseInputValue(raw);
+                var parsed = parseInputValue(raw);
+                if (scope.get(inp.var_name)) |existing| {
+                    parsed = switch (existing) {
+                        .string => Value{ .string = raw },
+                        .integer => switch (parsed) {
+                            .integer => parsed,
+                            else => blk: {
+                                const i = value.Value.safeIntFromFloat(@trunc(parsed.asFloat()));
+                                if (parsed == .integer or parsed == .float) {
+                                    if (i) |n| break :blk Value{ .integer = n };
+                                }
+                                return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is not a valid INTEGER for '{s}'", .{ raw, inp.var_name }), inp.line);
+                            },
+                        },
+                        .float => switch (parsed) {
+                            .integer => |i| Value{ .float = @floatFromInt(i) },
+                            .float => parsed,
+                            else => return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is not a valid FLOAT for '{s}'", .{ raw, inp.var_name }), inp.line),
+                        },
+                        .boolean => blk: {
+                            const lower = try std.ascii.allocLowerString(self.alloc, raw);
+                            if (std.mem.eql(u8, lower, "true")) break :blk Value{ .boolean = true };
+                            if (std.mem.eql(u8, lower, "false")) break :blk Value{ .boolean = false };
+                            return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is not a valid BOOL for '{s}' (TRUE or FALSE)", .{ raw, inp.var_name }), inp.line);
+                        },
+                        else => parsed,
+                    };
+                }
                 if (!scope.setExisting(inp.var_name, parsed)) {
                     try scope.declare(inp.var_name, parsed);
                 }
@@ -297,10 +324,12 @@ pub const Interp = struct {
                 const row = try self.eval(loc.row, scope);
                 const col = try self.eval(loc.col, scope);
                 if (!row.isNumber() or !col.isNumber())
-                    return self.throwErr("LOCATE requires numeric row and column", 0);
+                    return self.throwErr("LOCATE requires numeric row and column", loc.line);
                 var buf: [64]u8 = undefined;
-                const r: u32 = @intFromFloat(@max(1, row.asFloat()));
-                const c2: u32 = @intFromFloat(@max(1, col.asFloat()));
+                const rf = @min(@max(row.asFloat(), 1), 1_000_000);
+                const cf = @min(@max(col.asFloat(), 1), 1_000_000);
+                const r: u32 = @intFromFloat(@floor(rf));
+                const c2: u32 = @intFromFloat(@floor(cf));
                 const seq = std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ r, c2 }) catch "";
                 try self.writeOut(seq);
             },
@@ -432,7 +461,8 @@ pub const Interp = struct {
     fn colorRef(self: *Interp, v: Value, line: u32) !u32 {
         switch (v) {
             .integer => |n| {
-                if (n >= 0 and n <= 15) return console.rgb(@intCast(n));
+                if (n < 0) return self.throwErr("colour must be 0-15 or an RRGGBB integer", line);
+                if (n <= 15) return console.rgb(@intCast(n));
                 const r: u32 = @intCast((n >> 16) & 0xFF);
                 const g: u32 = @intCast((n >> 8) & 0xFF);
                 const b: u32 = @intCast(n & 0xFF);
@@ -918,7 +948,11 @@ pub const Interp = struct {
                 const v = try self.eval(u.operand, scope);
                 return switch (u.op) {
                     .neg => switch (v) {
-                        .integer => |i| Value{ .integer = -i },
+                        .integer => |i| blk: {
+                            if (i == std.math.minInt(i64))
+                                break :blk self.throwErr("integer overflow", 0);
+                            break :blk Value{ .integer = -i };
+                        },
                         .float => |f| Value{ .float = -f },
                         else => self.throwErr("unary '-' requires a number", 0),
                     },
@@ -1044,6 +1078,12 @@ pub const Interp = struct {
         switch (callee.*) {
             .ident => |name| {
                 if (self.funcs.get(name)) |f| return self.callFunc(f, args, null, scope);
+                if (isConversionName(name)) {
+                    const argv = try self.evalArgValues(args, scope);
+                    if (argv.len != 1)
+                        return self.throwErr(try std.fmt.allocPrint(self.alloc, "{s} takes one argument", .{try upperName(self.alloc, name)}), line);
+                    return self.convertValue(name, argv[0], line);
+                }
                 if (std.mem.eql(u8, name, "env")) {
                     const argv = try self.evalArgValues(args, scope);
                     if (argv.len != 1) return self.throwErr("ENV(name) takes one argument", line);
@@ -1447,11 +1487,98 @@ pub const Interp = struct {
         return .{ .instance = inst };
     }
 
-    fn parseAs(self: *Interp, v: Value, ty: []const u8, line: u32) !Value {
-        if (std.mem.eql(u8, ty, "integer")) {
+    // ---------- type conversion builtins ----------
+
+    fn isConversionName(name: []const u8) bool {
+        const names = [_][]const u8{ "int", "float", "str", "val", "bool", "type" };
+        for (names) |n| {
+            if (std.mem.eql(u8, name, n)) return true;
+        }
+        return false;
+    }
+
+    fn upperName(alloc: std.mem.Allocator, name: []const u8) ![]const u8 {
+        const out = try alloc.alloc(u8, name.len);
+        for (name, 0..) |c, i| out[i] = std.ascii.toUpper(c);
+        return out;
+    }
+
+    /// INT, FLOAT, STR, VAL, BOOL and TYPE convert between the scalar types.
+    /// Invalid string conversions raise catchable runtime errors rather than
+    /// silently producing zero values (spec section 9).
+    fn convertValue(self: *Interp, name: []const u8, v: Value, line: u32) !Value {
+        if (std.mem.eql(u8, name, "int")) {
             switch (v) {
                 .integer => return v,
-                .float => |f| return .{ .integer = @intFromFloat(@trunc(f)) },
+                .float => |f| {
+                    const i = value.Value.safeIntFromFloat(@trunc(f)) orelse
+                        return self.throwErr("value out of range for INTEGER", line);
+                    return Value{ .integer = i };
+                },
+                .boolean => |b| return Value{ .integer = if (b) 1 else 0 },
+                .string => |s| {
+                    const t = std.mem.trim(u8, s, " \t\r\n");
+                    if (std.fmt.parseInt(i64, t, 10)) |i| {
+                        return Value{ .integer = i };
+                    } else |_| {}
+                    if (std.fmt.parseFloat(f64, t)) |f| {
+                        const i = value.Value.safeIntFromFloat(@trunc(f)) orelse
+                            return self.throwErr("value out of range for INTEGER", line);
+                        return Value{ .integer = i };
+                    } else |_| {}
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot parse '{s}' as INTEGER", .{s}), line);
+                },
+                else => return self.throwErr("cannot convert this value to INTEGER", line),
+            }
+        }
+        if (std.mem.eql(u8, name, "float")) {
+            switch (v) {
+                .integer => |i| return Value{ .float = @floatFromInt(i) },
+                .float => return v,
+                .boolean => |b| return Value{ .float = if (b) 1 else 0 },
+                .string => return self.parseAs(v, "float", line),
+                else => return self.throwErr("cannot convert this value to FLOAT", line),
+            }
+        }
+        if (std.mem.eql(u8, name, "bool")) {
+            switch (v) {
+                .boolean => return v,
+                .integer => |i| return Value{ .boolean = i != 0 },
+                .float => |f| return Value{ .boolean = f != 0 },
+                .string => return self.parseAs(v, "bool", line),
+                else => return self.throwErr("cannot convert this value to BOOL", line),
+            }
+        }
+        if (std.mem.eql(u8, name, "str")) {
+            return Value{ .string = try self.formatValue(v) };
+        }
+        if (std.mem.eql(u8, name, "val")) {
+            switch (v) {
+                .integer, .float => return v,
+                .string => |s| {
+                    const t = std.mem.trim(u8, s, " \t\r\n");
+                    if (std.fmt.parseInt(i64, t, 10)) |i| {
+                        return Value{ .integer = i };
+                    } else |_| {}
+                    if (std.fmt.parseFloat(f64, t)) |f| {
+                        return Value{ .float = f };
+                    } else |_| {}
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot parse '{s}' as a number", .{s}), line);
+                },
+                else => return self.throwErr("VAL requires a STRING or number", line),
+            }
+        }
+        return Value{ .string = v.typeName() };
+    }
+
+    fn parseAs(self: *Interp, v: Value, ty: []const u8, line: u32) !Value {        if (std.mem.eql(u8, ty, "integer")) {
+            switch (v) {
+                .integer => return v,
+                .float => |f| {
+                    const t = value.Value.safeIntFromFloat(@trunc(f)) orelse
+                        return self.throwErr("value out of range for INTEGER", line);
+                    return Value{ .integer = t };
+                },
                 .string => |s| {
                     const t = std.mem.trim(u8, s, " \t\r\n");
                     const i = std.fmt.parseInt(i64, t, 10) catch
@@ -1542,6 +1669,9 @@ pub const Interp = struct {
                 if (bf == 0) return self.throwErr("division by zero", 0);
                 if (a == .integer and b == .integer) {
                     const bi = b.integer;
+                    if (bi == -1 and a.integer == std.math.minInt(i64)) {
+                        return .{ .float = a.asFloat() / bf };
+                    }
                     if (bi != 0 and @rem(a.integer, bi) == 0) return Value{ .integer = @divTrunc(a.integer, bi) };
                 }
                 return .{ .float = a.asFloat() / bf };
@@ -1549,6 +1679,9 @@ pub const Interp = struct {
             .mod => {
                 if (a == .integer and b == .integer) {
                     if (b.integer == 0) return self.throwErr("modulo by zero", 0);
+                    if (b.integer == -1 and a.integer == std.math.minInt(i64)) {
+                        return .{ .float = 0 };
+                    }
                     return .{ .integer = @rem(a.integer, b.integer) };
                 }
                 const bf = b.asFloat();
@@ -1560,11 +1693,24 @@ pub const Interp = struct {
                     var result: i64 = 1;
                     var base = a.integer;
                     var exp: u64 = @intCast(b.integer);
+                    var overflowed = false;
                     while (exp > 0) : (exp >>= 1) {
-                        if (exp & 1 == 1) result *%= base;
-                        base *%= base;
+                        if (exp & 1 == 1) {
+                            const mul = @mulWithOverflow(result, base);
+                            if (mul[1] != 0) {
+                                overflowed = true;
+                                break;
+                            }
+                            result = mul[0];
+                        }
+                        const sq = @mulWithOverflow(base, base);
+                        if (sq[1] != 0 and exp > 1) {
+                            overflowed = true;
+                            break;
+                        }
+                        base = sq[0];
                     }
-                    return .{ .integer = result };
+                    if (!overflowed) return .{ .integer = result };
                 }
                 return .{ .float = std.math.pow(f64, a.asFloat(), b.asFloat()) };
             },

@@ -156,6 +156,21 @@ END TRY
 `PARSE AS` supports `INTEGER`, `FLOAT`, `BOOL`, `STRING`, `JSON`, `CSV`.
 Invalid input raises a catchable runtime error (never a silent zero).
 
+### Type conversion
+
+`INT`, `FLOAT`, `STR`, `VAL`, `BOOL` and `TYPE` convert between the scalar
+types. Invalid conversions raise the same catchable runtime errors as
+`PARSE AS`:
+
+```basic
+PRINT INT(3.7)        ' 3 (truncates; string values are parsed first)
+PRINT FLOAT(7)        ' 7
+PRINT STR(42) + "!"   ' "42!" (same as STRING.TOSTRING)
+PRINT VAL("3.5") + 1  ' 4.5 (INTEGER if the text is integral, else FLOAT)
+PRINT BOOL(0)         ' FALSE (numbers: non-zero is TRUE; strings: TRUE/FALSE)
+PRINT TYPE(42)        ' INTEGER, FLOAT, STRING, BOOL, LIST, DICT, OBJECT, ...
+```
+
 ### Console
 
 ```basic
@@ -253,12 +268,13 @@ src.CLOSE()
 
 The declarative GUI API has two backends:
 
-- **Native (Windows):** `WINDOW` opens a real Win32 window; controls are
-  created with automatic vertical layout that reflows on resize; button
-  clicks invoke the handler SUB through a proper event loop. This is the
-  default backend when the interpreter is built for Windows. The default
-  font is Arial 10pt (DPI-scaled), labels render transparently over the
-  window background, and `.BGCOLOR`/`.TEXTCOLOR` repaint live.
+- **DVUI (Windows, default):** `WINDOW` opens a GPU-accelerated window
+  through the [dvui](https://github.com/david-vanderson/dvui) immediate-mode
+  toolkit (SDL2, compiled from source and vendored under `vendor/dvui`).
+  Controls get automatic layout that reflows on resize, the default font is
+  Arial 10pt (falling back to dvui's bundled Noto Sans), and
+  `.BGCOLOR`/`.TEXTCOLOR` are honored per control. This backend is built
+  with Zig 0.13.x, which the DVUI vendor tree requires.
 - **Console (other platforms):** a form runtime that lays controls out in
   source order, prompts on the console, and runs button handlers in
   sequence.
@@ -267,14 +283,11 @@ Control state is read and written through `.TEXT`, `.VALUE`, `.CHECKED`,
 `.ITEMS` and `.SELECT` in both backends. Every control name in a GUI
 block is registered before the block runs, so handlers can reference
 controls declared after the button. Invalid numeric input re-prompts
-instead of aborting. On Windows the form is a real window with classic
-Windows styling (dialog gray, `MS Shell Dlg` font, sunken borders),
-Per-Monitor V2 DPI awareness with live rescale across monitors, and
-Tab/Shift+Tab keyboard navigation between controls.
+instead of aborting.
 
 #### Controls
 
-| Statement | Native widget | Members |
+| Statement | Widget | Members |
 | --------- | ------------- | ------- |
 | `GUI.LABEL name` / `GUI.LABEL "text"` | STATIC | `.TEXT`, `.TEXTCOLOR`, `.BGCOLOR` (background blends with the window; custom colors repaint live) |
 | `GUI.TEXTBOX name, "prompt"` | EDIT | `.TEXT` |
@@ -363,7 +376,7 @@ Circular includes are detected; duplicate includes are loaded once.
 
 - Bytecode compiler + VM (currently a tree-walking interpreter)
 - Full static type checker (declared types are checked dynamically)
-- Native GUI backends for Linux/macOS (Windows has the Win32 backend)
+- Native GUI backends for Linux/macOS (Windows has the DVUI backend)
 - `DATE`/`TIME` literal types beyond the namespace functions
 
 ## Project layout
@@ -398,4 +411,7 @@ zig build test       # unit + end-to-end tests
 ./tests/run_tests.sh # run every example program
 ```
 
-Requires Zig 0.13.x or 0.14.x (Windows, Linux and macOS).
+Requires Zig 0.13.x (Windows, Linux and macOS). On Zig 0.14.x the same
+sources build after changing `build.zig.zon` to `.name = .qbz`; the DVUI
+GUI backend itself requires 0.13.x, and other platforms fall back to the
+console form runtime.

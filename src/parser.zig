@@ -200,12 +200,12 @@ pub const Parser = struct {
                 return .cls_stmt;
             },
             .kw_locate => {
-                _ = self.next();
+                const line = self.next().line;
                 const row = try self.parseExpression();
                 _ = try self.expect(.comma, "',' in LOCATE");
                 const col = try self.parseExpression();
                 try self.expectLineEnd();
-                return .{ .locate_stmt = .{ .row = row, .col = col } };
+                return .{ .locate_stmt = .{ .row = row, .col = col, .line = line } };
             },
             .kw_color => return self.parseColor(),
             .kw_try => return self.parseTry(),
@@ -916,6 +916,10 @@ pub const Parser = struct {
             .kw_true => {
                 _ = self.next();
                 return self.makeExpr(.{ .bool_lit = true });
+            },
+            .kw_null => {
+                _ = self.next();
+                return self.makeExpr(.nul);
             },
             .kw_false => {
                 _ = self.next();

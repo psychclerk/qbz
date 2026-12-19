@@ -317,3 +317,55 @@ test "json round trip" {
         \\
     , "1\nTRUE\nNULL\nx\n1.5\n{\"a\":1,\"b\":[true,null,\"x\"],\"c\":1.5}\nTRUE\nFALSE\n");
 }
+
+test "type conversions" {
+    try expectOutput(
+        \\PRINT INT(3.7)
+        \\PRINT INT(-3.7)
+        \\PRINT INT("42")
+        \\PRINT INT("3.9")
+        \\PRINT INT(TRUE)
+        \\PRINT FLOAT(7)
+        \\PRINT FLOAT("2.5")
+        \\PRINT STR(42) + "!"
+        \\PRINT STR(2.5)
+        \\PRINT VAL("3.5") + 1
+        \\PRINT VAL("100") + 1
+        \\PRINT BOOL(0)
+        \\PRINT BOOL(5)
+        \\PRINT BOOL("TRUE")
+        \\PRINT TYPE(42)
+        \\PRINT TYPE("x")
+        \\PRINT TYPE(1.5)
+        \\PRINT TYPE(TRUE)
+        \\PRINT TYPE([1])
+        \\PRINT TYPE(NULL)
+        \\
+    , "3\n-3\n42\n3\n1\n7\n2.5\n42!\n2.5\n4.5\n101\nFALSE\nTRUE\nTRUE\nINTEGER\nSTRING\nFLOAT\nBOOL\nLIST\nNULL\n");
+}
+
+test "conversion errors are catchable" {
+    try expectOutput(
+        \\TRY
+        \\    DIM x = VAL("abc")
+        \\CATCH err
+        \\    PRINT "caught: ${err.MESSAGE}"
+        \\END TRY
+        \\TRY
+        \\    DIM y = INT("nope")
+        \\CATCH err
+        \\    PRINT "caught: ${err.MESSAGE}"
+        \\END TRY
+        \\
+    , "caught: cannot parse 'abc' as a number\ncaught: cannot parse 'nope' as INTEGER\n");
+}
+
+test "numeric edge cases produce errors not crashes" {
+    try expectError("PRINT MATH.FLOOR(1e300)\n");
+    try expectError("PRINT MATH.ABS(0 - 9223372036854775807 - 1)\n");
+    try expectOutput("PRINT (0 - 9223372036854775807 - 1) / (0 - 1)\n", "9223372036854776000\n");
+    try expectError("DIM f = 1e300\nPRINT PARSE(f AS INTEGER)\n");
+    try expectError("PRINT STRING.LEFT(\"abc\", 1e300)\n");
+    try expectError("DIM x = 0 - 9223372036854775807 - 1\nPRINT -x\n");
+    try expectOutput("PRINT 2 ^ 64\n", "18446744073709552000\n");
+}

@@ -67,6 +67,7 @@ pub const Kind = enum {
     kw_import,
     kw_true,
     kw_false,
+    kw_null,
     kw_as,
     kw_in,
     kw_reset,

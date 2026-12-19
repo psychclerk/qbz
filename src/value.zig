@@ -90,6 +90,14 @@ pub const Value = union(enum) {
         };
     }
 
+    /// Converts a float to an i64, returning null when the value is NaN or
+    /// outside the i64 range instead of tripping a safety panic.
+    pub fn safeIntFromFloat(f: f64) ?i64 {
+        if (std.math.isNan(f)) return null;
+        if (f >= 9223372036854775808.0 or f < -9223372036854775808.0) return null;
+        return @intFromFloat(f);
+    }
+
     pub fn asFloat(self: Value) f64 {
         return switch (self) {
             .integer => |i| @floatFromInt(i),
