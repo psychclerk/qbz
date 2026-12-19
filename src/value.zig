@@ -43,11 +43,14 @@ pub const ControlKind = enum {
     label,
     textbox,
     numberbox,
+    textarea,
     checkbox,
     radiobutton,
     dropdown,
     listbox,
     table,
+    progress,
+    slider,
     statusbar,
 };
 
@@ -61,6 +64,8 @@ pub const Control = struct {
     items: ?*ListVal = null,
     handler: ?[]const u8 = null,
     hwnd: usize = 0,
+    fg_color: ?u32 = null,
+    bg_color: ?u32 = null,
 };
 
 pub const Value = union(enum) {

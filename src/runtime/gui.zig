@@ -11,10 +11,13 @@ pub const EntryKind = enum {
     prompt,
     textbox,
     numberbox,
+    textarea,
     checkbox,
     dropdown,
     listbox,
     table,
+    progress,
+    slider,
     statusbar,
     button,
 };
@@ -25,11 +28,13 @@ pub const Entry = struct {
     text: []const u8 = "",
     handler: ?[]const u8 = null,
     hwnd: usize = 0,
+    group: usize = 0,
 };
 
 pub const Form = struct {
     title: []const u8 = "",
     entries: std.ArrayList(Entry),
+    group_counter: usize = 1,
 
     pub fn create(alloc: std.mem.Allocator) !*Form {
         const f = try alloc.create(Form);

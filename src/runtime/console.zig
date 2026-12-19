@@ -44,3 +44,13 @@ pub fn bgSequence(buf: []u8, n: u8) []const u8 {
 
 pub const reset_sequence = "\x1b[0m";
 pub const clear_sequence = "\x1b[2J\x1b[H";
+
+/// Classic VGA RGB values for the 16-colour palette (as COLORREF: 0x00BBGGRR).
+const vga_palette = [_]u32{
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+};
+
+pub fn rgb(index: u8) u32 {
+    return vga_palette[index % vga_palette.len];
+}

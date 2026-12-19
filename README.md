@@ -261,9 +261,53 @@ The declarative GUI API has two backends:
   source order, prompts on the console, and runs button handlers in
   sequence.
 
-Control state is read and written through `.TEXT`, `.VALUE`, `.CHECKED`
-and `.ITEMS` in both backends. Invalid numeric input re-prompts instead
-of aborting.
+Control state is read and written through `.TEXT`, `.VALUE`, `.CHECKED`,
+`.ITEMS` and `.SELECT` in both backends. Every control name in a GUI
+block is registered before the block runs, so handlers can reference
+controls declared after the button. Invalid numeric input re-prompts
+instead of aborting. On Windows the form is a real window with classic
+Windows styling (dialog gray, `MS Shell Dlg` font, sunken borders),
+Per-Monitor V2 DPI awareness with live rescale across monitors, and
+Tab/Shift+Tab keyboard navigation between controls.
+
+#### Controls
+
+| Statement | Native widget | Members |
+| --------- | ------------- | ------- |
+| `GUI.LABEL name` / `GUI.LABEL "text"` | STATIC | `.TEXT`, `.TEXTCOLOR`, `.BGCOLOR` |
+| `GUI.TEXTBOX name, "prompt"` | EDIT | `.TEXT` |
+| `GUI.NUMBERBOX name, "prompt"` | EDIT (numeric) | `.TEXT`, `.VALUE` |
+| `GUI.TEXTAREA name, "prompt"` | multiline EDIT | `.TEXT` (multi-line) |
+| `GUI.CHECKBOX name, "prompt"` | AUTOCHECKBOX | `.CHECKED` |
+| `GUI.DROPDOWN name, [items]` | COMBOBOX | `.TEXT`, `.SELECT`, `.ITEMS`, `.ADD .CLEAR .REMOVEAT` |
+| `GUI.RADIOBUTTON name, [items]` | COMBOBOX | as DROPDOWN |
+| `GUI.LISTBOX name, [items]` | LISTBOX | as DROPDOWN |
+| `GUI.TABLE name, rows` | LISTBOX | as LISTBOX |
+| `GUI.PROGRESS name, initial` | progress bar (0-100) | `.VALUE` |
+| `GUI.SLIDER name, initial` | trackbar (0-100) | `.VALUE` |
+| `GUI.STATUSBAR name` | STATIC | `.TEXT` |
+| `GUI.BUTTON "text", Handler` | BUTTON | runs `Handler` on click |
+
+#### Layout
+
+`GUI.VERTICAL ... GUI.END` stacks controls in source order and reflows
+on resize. `GUI.HORIZONTAL ... GUI.END` lays its direct children
+side-by-side in one row (equal widths), and nests inside vertical
+blocks. `PANEL` and `TABS` parse as vertical containers; `MENU` is
+accepted and ignored.
+
+#### Colors
+
+`.TEXTCOLOR` and `.BGCOLOR` accept the QBASIC palette names
+(`RED`, `LIGHTBLUE`, ...) or an `RRGGBB` integer (`0xFF8000`), and are
+honored live by the native backend:
+
+```basic
+GUI.LABEL title
+title.TEXTCOLOR = RED
+title.BGCOLOR = LIGHTGRAY
+title.TEXT = "Records loaded"
+```
 
 ```basic
 WINDOW "Student Registration"

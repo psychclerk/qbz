@@ -62,6 +62,26 @@ const WM_CTLCOLORBTN: u32 = 0x0135;
 const FW_NORMAL: i32 = 400;
 const CS_HREDRAW: u32 = 0x0001;
 const CS_VREDRAW: u32 = 0x0002;
+const WS_TABSTOP: u32 = 0x00010000;
+const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_CTLCOLORLISTBOX: u32 = 0x0134;
+const CB_GETCURSEL: u32 = 0x0147;
+const CB_SETCURSEL: u32 = 0x014E;
+const CB_DELETESTRING: u32 = 0x0144;
+const CB_RESETCONTENT: u32 = 0x014B;
+const LB_GETCURSEL: u32 = 0x0188;
+const LB_SETCURSEL: u32 = 0x0186;
+const LB_DELETESTRING: u32 = 0x0189;
+const LB_RESETCONTENT: u32 = 0x0184;
+const PBM_SETRANGE32: u32 = 0x0406;
+const PBM_SETPOS: u32 = 0x0402;
+const PBM_GETPOS: u32 = 0x0408;
+const TBM_GETPOS: u32 = 0x0400;
+const TBM_SETPOS: u32 = 0x0405;
+const TBM_SETRANGE: u32 = 0x0401;
+const ES_MULTILINE: u32 = 0x0004;
+const ES_AUTOVSCROLL: u32 = 0x40;
+const ES_WANTRETURN: u32 = 0x1000;
 
 const dpi_context_fn = *const fn (usize) callconv(.C) i32;
 const dpi_window_fn = *const fn (usize) callconv(.C) u32;
@@ -157,6 +177,10 @@ extern "gdi32" fn CreateFontW(
     face: ?[*:0]const u16,
 ) usize;
 extern "gdi32" fn DeleteObject(obj: usize) i32;
+extern "gdi32" fn SetTextColor(hdc: usize, color: u32) i32;
+extern "gdi32" fn SetBkColor(hdc: usize, color: u32) i32;
+extern "gdi32" fn CreateSolidBrush(color: u32) usize;
+extern "user32" fn IsDialogMessageW(hwnd: usize, msg: *MSG) i32;
 extern "user32" fn GetWindowTextW(hwnd: usize, buf: [*]u16, max: i32) i32;
 extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) usize;
 extern "gdi32" fn GetStockObject(object: i32) usize;
@@ -181,6 +205,32 @@ const cls_edit = comptimeWide("EDIT");
 const cls_button = comptimeWide("BUTTON");
 const cls_combobox = comptimeWide("COMBOBOX");
 const cls_listbox = comptimeWide("LISTBOX");
+const cls_progress = comptimeWide("msctls_progress32");
+const cls_slider = comptimeWide("msctls_trackbar32");
+
+var brush_cache: ?std.AutoHashMap(u32, usize) = null;
+
+fn brushFor(color: u32) usize {
+    if (brush_cache == null) {
+        brush_cache = std.AutoHashMap(u32, usize).init(g_interp.?.alloc);
+    }
+    if (brush_cache.?.get(color)) |b| return b;
+    const b = CreateSolidBrush(color);
+    brush_cache.?.put(color, b) catch {};
+    return b;
+}
+
+fn findControl(child: usize) ?*Control {
+    const form = g_form orelse return null;
+    for (form.entries.items) |*e| {
+        if (e.ctrl != null and e.hwnd == child) return e.ctrl;
+    }
+    return null;
+}
+
+fn isListControl(ctrl: *Control) bool {
+    return ctrl.kind == .dropdown or ctrl.kind == .radiobutton or ctrl.kind == .listbox or ctrl.kind == .table;
+}
 
 fn wide(alloc: std.mem.Allocator, s: []const u8) ?[:0]u16 {
     return std.unicode.utf8ToUtf16LeAllocZ(alloc, s) catch null;
@@ -311,8 +361,10 @@ pub fn runForm(it: *Interp, form: *gui.Form) void {
 
     var msg = std.mem.zeroes(MSG);
     while (GetMessageW(&msg, 0, 0, 0) > 0) {
-        _ = TranslateMessage(&msg);
-        _ = DispatchMessageW(&msg);
+        if (IsDialogMessageW(g_window, &msg) == 0) {
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
+        }
     }
     if (g_font != 0) {
         _ = DeleteObject(g_font);
@@ -325,11 +377,12 @@ fn createControls(it: *Interp, form: *gui.Form) void {
     for (form.entries.items) |*e| {
         const hwnd: usize = switch (e.kind) {
             .label, .prompt, .statusbar => createChild(&cls_static, e.text, SS_LEFT),
-            .textbox => createChildEx(&cls_edit, "", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE),
-            .numberbox => createChildEx(&cls_edit, "", ES_NUMBER | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE),
-            .checkbox => createChild(&cls_button, e.text, BS_AUTOCHECKBOX),
+            .textbox => createChildEx(&cls_edit, "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE),
+            .numberbox => createChildEx(&cls_edit, "", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE),
+            .textarea => createChildEx(&cls_edit, "", ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_TABSTOP | WS_VSCROLL, WS_EX_CLIENTEDGE),
+            .checkbox => createChild(&cls_button, e.text, BS_AUTOCHECKBOX | WS_TABSTOP),
             .dropdown => blk: {
-                const h = createChildEx(&cls_combobox, "", CBS_DROPDOWNLIST, WS_EX_CLIENTEDGE);
+                const h = createChildEx(&cls_combobox, "", CBS_DROPDOWNLIST | WS_TABSTOP, WS_EX_CLIENTEDGE);
                 if (h != 0) {
                     if (e.ctrl) |ctrl| {
                         if (ctrl.items) |items| {
@@ -344,7 +397,7 @@ fn createControls(it: *Interp, form: *gui.Form) void {
                 break :blk h;
             },
             .listbox, .table => blk: {
-                const h = createChildEx(&cls_listbox, "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, WS_EX_CLIENTEDGE);
+                const h = createChildEx(&cls_listbox, "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE);
                 if (h != 0) {
                     if (e.ctrl) |ctrl| {
                         if (ctrl.items) |items| {
@@ -358,7 +411,27 @@ fn createControls(it: *Interp, form: *gui.Form) void {
                 }
                 break :blk h;
             },
-            .button => createChild(&cls_button, e.text, BS_PUSHBUTTON),
+            .progress => blk: {
+                const h = createChild(&cls_progress, "", WS_VISIBLE);
+                if (h != 0) {
+                    _ = SendMessageW(h, PBM_SETRANGE32, 0, 100);
+                    if (e.ctrl) |ctrl| {
+                        _ = SendMessageW(h, PBM_SETPOS, @intFromFloat(@max(0, @min(100, ctrl.number))), 0);
+                    }
+                }
+                break :blk h;
+            },
+            .slider => blk: {
+                const h = createChild(&cls_slider, "", WS_VISIBLE | WS_TABSTOP);
+                if (h != 0) {
+                    _ = SendMessageW(h, TBM_SETRANGE, TRUE, 100);
+                    if (e.ctrl) |ctrl| {
+                        _ = SendMessageW(h, TBM_SETPOS, @as(usize, @intCast(TRUE)), @intFromFloat(@max(0, @min(100, ctrl.number))));
+                    }
+                }
+                break :blk h;
+            },
+            .button => createChild(&cls_button, e.text, BS_PUSHBUTTON | WS_TABSTOP),
         };
         if (hwnd != 0) {
             e.hwnd = hwnd;
@@ -404,9 +477,12 @@ fn entryHeight(kind: gui.EntryKind) i32 {
         .label => 22,
         .prompt => 18,
         .textbox, .numberbox => 28,
+        .textarea => 120,
         .checkbox => 24,
         .dropdown => 140,
         .listbox, .table => 120,
+        .progress => 24,
+        .slider => 32,
         .button => 32,
         .statusbar => 24,
     });
@@ -419,12 +495,39 @@ fn relayout() void {
     const margin = scaled(12);
     const gap = scaled(6);
     const width: i32 = @max(40, rc.right - rc.left - 2 * margin);
+    const entries = g_form.?.entries.items;
     var y: i32 = margin;
-    for (g_form.?.entries.items) |*e| {
-        if (e.hwnd == 0) continue;
-        const h = entryHeight(e.kind);
-        _ = MoveWindow(e.hwnd, margin, y, width, h, TRUE);
-        y += h + gap;
+    var i: usize = 0;
+    while (i < entries.len) {
+        if (entries[i].hwnd == 0) {
+            i += 1;
+            continue;
+        }
+        if (entries[i].group == 0) {
+            const h = entryHeight(entries[i].kind);
+            _ = MoveWindow(entries[i].hwnd, margin, y, width, h, TRUE);
+            y += h + gap;
+            i += 1;
+            continue;
+        }
+        const g = entries[i].group;
+        var count: usize = 0;
+        var row_h: i32 = 0;
+        var j = i;
+        while (j < entries.len and entries[j].group == g) : (j += 1) {
+            count += 1;
+            row_h = @max(row_h, entryHeight(entries[j].kind));
+        }
+        const n: i32 = @intCast(count);
+        const cell_w = @max(20, @divTrunc(width - gap * (n - 1), n));
+        var x: i32 = margin;
+        while (i < j) : (i += 1) {
+            if (entries[i].hwnd != 0) {
+                _ = MoveWindow(entries[i].hwnd, x, y, cell_w, row_h, TRUE);
+            }
+            x += cell_w + gap;
+        }
+        y += row_h + gap;
     }
 }
 
@@ -463,7 +566,16 @@ fn wndProc(hwnd: usize, msg: u32, wparam: usize, lparam: isize) callconv(wndproc
             _ = DestroyWindow(hwnd);
             return 0;
         },
-        WM_CTLCOLORSTATIC, WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX => {
+            const is_edit_or_list = msg == WM_CTLCOLOREDIT or msg == WM_CTLCOLORLISTBOX;
+            if (findControl(@bitCast(lparam))) |ctrl| {
+                if (ctrl.fg_color) |fg| _ = SetTextColor(wparam, fg);
+                if (ctrl.bg_color) |bg| {
+                    _ = SetBkColor(wparam, bg);
+                    return @bitCast(@as(isize, @bitCast(brushFor(bg))));
+                }
+            }
+            if (is_edit_or_list) return DefWindowProcW(hwnd, msg, wparam, lparam);
             return @bitCast(@as(isize, @intCast(GetSysColorBrush(COLOR_BTNFACE))));
         },
         WM_DPICHANGED => {
@@ -499,9 +611,70 @@ pub fn getText(alloc: std.mem.Allocator, ctrl: *Control) []const u8 {
 pub fn setText(ctrl: *Control, text: []const u8) void {
     ctrl.text = text;
     if (ctrl.hwnd == 0 or g_interp == null) return;
-    if (wide(g_interp.?.alloc, text)) |w| {
+    var final_text = text;
+    if (ctrl.kind == .textarea) {
+        final_text = std.mem.replaceOwned(u8, g_interp.?.alloc, text, "\n", "\r\n") catch text;
+    }
+    if (wide(g_interp.?.alloc, final_text)) |w| {
         _ = SetWindowTextW(ctrl.hwnd, w.ptr);
     }
+}
+
+pub fn getValue(ctrl: *Control) f64 {
+    if (ctrl.hwnd == 0) return ctrl.number;
+    const msg: u32 = if (ctrl.kind == .slider) TBM_GETPOS else PBM_GETPOS;
+    const pos = SendMessageW(ctrl.hwnd, msg, 0, 0);
+    return @floatFromInt(@max(0, pos));
+}
+
+pub fn setValue(ctrl: *Control, val: f64) void {
+    ctrl.number = val;
+    if (ctrl.hwnd == 0) return;
+    const pos: isize = @intFromFloat(@max(0, @min(100, @round(val))));
+    if (ctrl.kind == .slider) {
+        _ = SendMessageW(ctrl.hwnd, TBM_SETPOS, @as(usize, @intCast(TRUE)), pos);
+    } else {
+        _ = SendMessageW(ctrl.hwnd, PBM_SETPOS, 0, pos);
+    }
+}
+
+pub fn getSelect(ctrl: *Control) i64 {
+    if (ctrl.hwnd == 0) return -1;
+    const msg: u32 = if (ctrl.kind == .dropdown or ctrl.kind == .radiobutton) CB_GETCURSEL else LB_GETCURSEL;
+    return SendMessageW(ctrl.hwnd, msg, 0, 0);
+}
+
+pub fn setSelect(ctrl: *Control, index: i64) void {
+    if (ctrl.hwnd == 0) return;
+    const msg: u32 = if (ctrl.kind == .dropdown or ctrl.kind == .radiobutton) CB_SETCURSEL else LB_SETCURSEL;
+    const wparam: usize = @bitCast(index);
+    _ = SendMessageW(ctrl.hwnd, msg, wparam, 0);
+}
+
+pub fn addItem(ctrl: *Control, text: []const u8) void {
+    if (ctrl.hwnd == 0 or g_interp == null) return;
+    const w = wide(g_interp.?.alloc, text) orelse return;
+    if (ctrl.kind == .dropdown or ctrl.kind == .radiobutton) {
+        _ = SendMessageW(ctrl.hwnd, CB_ADDSTRING, 0, @bitCast(@intFromPtr(w.ptr)));
+    } else if (isListControl(ctrl)) {
+        _ = SendMessageW(ctrl.hwnd, LB_ADDSTRING, 0, @bitCast(@intFromPtr(w.ptr)));
+    }
+}
+
+pub fn removeItemAt(ctrl: *Control, index: i64) void {
+    if (ctrl.hwnd == 0 or index < 0) return;
+    const msg: u32 = if (ctrl.kind == .dropdown or ctrl.kind == .radiobutton) CB_DELETESTRING else LB_DELETESTRING;
+    _ = SendMessageW(ctrl.hwnd, msg, @bitCast(index), 0);
+}
+
+pub fn clearItems(ctrl: *Control) void {
+    if (ctrl.hwnd == 0) return;
+    if (ctrl.kind == .textarea) {
+        setText(ctrl, "");
+        return;
+    }
+    const msg: u32 = if (ctrl.kind == .dropdown or ctrl.kind == .radiobutton) CB_RESETCONTENT else LB_RESETCONTENT;
+    _ = SendMessageW(ctrl.hwnd, msg, 0, 0);
 }
 
 pub fn getChecked(ctrl: *Control) bool {

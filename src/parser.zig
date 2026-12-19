@@ -616,7 +616,10 @@ pub const Parser = struct {
             return error.ParseFailed;
         }
 
-        if (std.mem.eql(u8, kind, "vertical") or std.mem.eql(u8, kind, "panel") or std.mem.eql(u8, kind, "tabs")) {
+        if (std.mem.eql(u8, kind, "vertical") or std.mem.eql(u8, kind, "panel") or std.mem.eql(u8, kind, "tabs") or
+            std.mem.eql(u8, kind, "horizontal"))
+        {
+            const horizontal = std.mem.eql(u8, kind, "horizontal");
             try self.expectLineEnd();
             var children = std.ArrayList(ast.Stmt).init(self.alloc);
             self.skipNewlines();
@@ -632,9 +635,12 @@ pub const Parser = struct {
                     self.skipNewlines();
                     continue;
                 }
-                const child = try self.parseGuiBlock();
+                const child = if (self.at(.kw_gui)) try self.parseGuiBlock() else try self.parseStatement();
                 try children.append(child);
                 self.skipNewlines();
+            }
+            if (horizontal) {
+                return .{ .gui_block = .{ .horizontal = children.items } };
             }
             return .{ .gui_block = .{ .vertical = children.items } };
         }
@@ -669,11 +675,14 @@ pub const Parser = struct {
         const ck: ast.GuiControlKind = blk: {
             if (std.mem.eql(u8, kind, "textbox")) break :blk .textbox;
             if (std.mem.eql(u8, kind, "numberbox")) break :blk .numberbox;
+            if (std.mem.eql(u8, kind, "textarea")) break :blk .textarea;
             if (std.mem.eql(u8, kind, "checkbox")) break :blk .checkbox;
             if (std.mem.eql(u8, kind, "radiobutton")) break :blk .radiobutton;
             if (std.mem.eql(u8, kind, "dropdown")) break :blk .dropdown;
             if (std.mem.eql(u8, kind, "listbox")) break :blk .listbox;
             if (std.mem.eql(u8, kind, "table")) break :blk .table;
+            if (std.mem.eql(u8, kind, "progress")) break :blk .progress;
+            if (std.mem.eql(u8, kind, "slider")) break :blk .slider;
             if (std.mem.eql(u8, kind, "statusbar")) break :blk .statusbar;
             self.fail(try std.fmt.allocPrint(self.alloc, "unknown GUI control '{s}'", .{kind}));
             return error.ParseFailed;
