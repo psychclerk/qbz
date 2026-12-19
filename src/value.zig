@@ -1,5 +1,6 @@
 const std = @import("std");
 const ast = @import("ast.zig");
+const database = @import("runtime/database.zig");
 
 pub const DateVal = struct { year: i32, month: u8, day: u8 };
 pub const TimeVal = struct { hour: u8, minute: u8, second: u8 };
@@ -29,6 +30,38 @@ pub const Instance = struct {
     fields: *DictVal,
 };
 
+pub const FileHandle = struct {
+    file: std.fs.File,
+    read_mode: bool,
+    open: bool = true,
+    eof: bool = false,
+};
+
+pub const DbHandle = database.DbHandle;
+
+pub const ControlKind = enum {
+    label,
+    textbox,
+    numberbox,
+    checkbox,
+    radiobutton,
+    dropdown,
+    listbox,
+    table,
+    statusbar,
+};
+
+pub const Control = struct {
+    kind: ControlKind,
+    name: []const u8,
+    prompt: []const u8 = "",
+    text: []const u8 = "",
+    number: f64 = 0,
+    checked: bool = false,
+    items: ?*ListVal = null,
+    handler: ?[]const u8 = null,
+};
+
 pub const Value = union(enum) {
     integer: i64,
     float: f64,
@@ -38,6 +71,9 @@ pub const Value = union(enum) {
     list: *ListVal,
     dict: *DictVal,
     instance: *Instance,
+    file: *FileHandle,
+    db: *DbHandle,
+    control: *Control,
     date: DateVal,
     time: TimeVal,
 
@@ -66,6 +102,9 @@ pub const Value = union(enum) {
             .list => "LIST",
             .dict => "DICT",
             .instance => "OBJECT",
+            .file => "FILE",
+            .db => "DATABASE",
+            .control => "CONTROL",
             .date => "DATE",
             .time => "TIME",
         };

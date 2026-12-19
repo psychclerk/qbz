@@ -246,6 +246,9 @@ fn writeValue(out: *std.ArrayList(u8), v: Value) !void {
             try w.writeByte('}');
         },
         .instance => try w.writeAll("null"),
+        .file => try w.writeAll("null"),
+        .db => try w.writeAll("null"),
+        .control => |ctrl| try writeString(out, ctrl.text),
         .date, .time => try w.writeAll("null"),
     }
 }

@@ -31,14 +31,15 @@ pub fn lookupColor(name: []const u8) ?u8 {
     return null;
 }
 
+/// Maps the classic 16-colour QBASIC palette to ANSI SGR codes.
+const ansi_fg = [_]u8{ 30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97 };
+
 pub fn fgSequence(buf: []u8, n: u8) []const u8 {
-    const s = if (n < 8) 30 + @as(u16, n) else 90 + (@as(u16, n) - 8);
-    return std.fmt.bufPrint(buf, "\x1b[{d}m", .{s}) catch "";
+    return std.fmt.bufPrint(buf, "\x1b[{d}m", .{ansi_fg[n]}) catch "";
 }
 
 pub fn bgSequence(buf: []u8, n: u8) []const u8 {
-    const s = if (n < 8) 40 + @as(u16, n) else 100 + (@as(u16, n) - 8);
-    return std.fmt.bufPrint(buf, "\x1b[{d}m", .{s}) catch "";
+    return std.fmt.bufPrint(buf, "\x1b[{d}m", .{ansi_fg[n] + 10}) catch "";
 }
 
 pub const reset_sequence = "\x1b[0m";

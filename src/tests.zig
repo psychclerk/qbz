@@ -255,3 +255,65 @@ test "named colour constants" {
     try expectOutput("PRINT RED\n", "4\n");
     try expectOutput("PRINT LIGHTGREEN\n", "10\n");
 }
+
+test "url helpers" {
+    try expectOutput(
+        \\PRINT URL.ENCODE("a b&c")
+        \\PRINT URL.DECODE("a%20b")
+        \\DIM p = URL.PARSE("https://example.com:8443/x?q=1")
+        \\PRINT p.host
+        \\PRINT p.port
+        \\PRINT p.scheme
+        \\
+    , "a%20b%26c\na b\nexample.com\n8443\nhttps\n");
+}
+
+test "sqlite database" {
+    try expectOutput(
+        \\FILE.DELETE("qbz_test.db")
+        \\DIM db = DATABASE.OPEN("qbz_test.db")
+        \\db.EXEC("CREATE TABLE t (id INTEGER, name TEXT)")
+        \\db.EXEC("INSERT INTO t VALUES (?, ?)", [1, "one"])
+        \\db.EXEC("INSERT INTO t VALUES (?, ?)", [2, "two"])
+        \\PRINT db.QUERY("SELECT name FROM t ORDER BY id")[1].name
+        \\PRINT db.QUERY("SELECT COUNT(*) AS n FROM t")[0].n
+        \\db.BEGIN()
+        \\db.EXEC("INSERT INTO t VALUES (?, ?)", [3, "three"])
+        \\db.ROLLBACK()
+        \\PRINT db.QUERY("SELECT COUNT(*) AS n FROM t")[0].n
+        \\db.CLOSE()
+        \\FILE.DELETE("qbz_test.db")
+        \\
+    , "two\n2\n2\n");
+}
+
+test "file handles" {
+    try expectOutput(
+        \\DIM w = FILE.OPEN("qbz_test_lines.txt", "write")
+        \\w.WRITELINE("alpha")
+        \\w.WRITELINE("beta")
+        \\w.CLOSE()
+        \\DIM r = FILE.OPEN("qbz_test_lines.txt")
+        \\WHILE NOT r.EOF
+        \\    PRINT r.READLINE()
+        \\WEND
+        \\r.CLOSE()
+        \\FILE.DELETE("qbz_test_lines.txt")
+        \\
+    , "alpha\nbeta\n");
+}
+
+test "json round trip" {
+    try expectOutput(
+        \\DIM d = PARSE("{\"a\": 1, \"b\": [true, null, \"x\"], \"c\": 1.5}" AS JSON)
+        \\PRINT d.a
+        \\PRINT d.b[0]
+        \\PRINT d.b[1]
+        \\PRINT d.b[2]
+        \\PRINT d.c
+        \\PRINT JSON.STRINGIFY(d)
+        \\PRINT JSON.VALIDATE("{\"ok\": 1}")
+        \\PRINT JSON.VALIDATE("{broken")
+        \\
+    , "1\nTRUE\nNULL\nx\n1.5\n{\"a\":1,\"b\":[true,null,\"x\"],\"c\":1.5}\nTRUE\nFALSE\n");
+}

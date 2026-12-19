@@ -46,6 +46,8 @@ pub fn main() !void {
     }
 }
 
+var parse_msg: ?[]const u8 = null;
+
 fn loadProgram(alloc: std.mem.Allocator, path: []const u8, err_line: *u32) ![]const @import("ast.zig").Stmt {
     err_line.* = 0;
     const src = std.fs.cwd().readFileAlloc(alloc, path, 256 * 1024 * 1024) catch |e| {
@@ -63,8 +65,12 @@ fn loadProgram(alloc: std.mem.Allocator, path: []const u8, err_line: *u32) ![]co
     loader.* = .{ .alloc = alloc, .included = &included, .from_dir = dir, .load = loadFileRel };
     var p = parser_mod.Parser.init(alloc, tokens);
     p.loader = loader;
-    err_line.* = if (p.err) |pe| pe.line else 0;
-    return p.parseProgram();
+    const result = p.parseProgram();
+    if (p.err) |pe| {
+        err_line.* = pe.line;
+        parse_msg = pe.msg;
+    }
+    return result;
 }
 
 fn loadFileRel(alloc: std.mem.Allocator, from_dir: []const u8, rel: []const u8) anyerror!parser_mod.LoadedFile {
@@ -91,7 +97,7 @@ fn runFile(alloc: std.mem.Allocator, path: []const u8) !void {
             error.FileNotFound => try stderr.print("error: cannot open '{s}'\n", .{path}),
             error.IncludeNotFound => try stderr.print("error: INCLUDE file not found in '{s}'\n", .{path}),
             error.LexFailed => try stderr.print("error: lexical error in '{s}' (line {d})\n", .{ path, err_line }),
-            error.ParseFailed => try stderr.print("error: syntax error in '{s}' (line {d})\n", .{ path, err_line }),
+            error.ParseFailed => try stderr.print("error: syntax error in '{s}' (line {d}): {s}\n", .{ path, err_line, parse_msg orelse "unknown" }),
             else => try stderr.print("error: failed to load '{s}'\n", .{path}),
         }
         std.process.exit(1);

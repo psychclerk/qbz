@@ -188,9 +188,102 @@ Colours are also usable as constants (`PRINT YELLOW` renders `14`).
 | `JSON`    | `PARSE STRINGIFY VALIDATE READ WRITE` |
 | `CSV`     | `READ WRITE` (quoted fields, embedded newlines) |
 | `SHELL`   | `SHELL "cmd" [WAIT]`, `SHELL.OUTPUT`, `SHELL.RUN` |
+| `URL`     | `GET POST PUT DELETE PARSE ENCODE DECODE DOWNLOAD` |
 
 Notes: `STRING.MID` is 1-based (BASIC convention); `STRING.FIND` and list
-indices are 0-based. `ENV` writes affect the current session.
+indices are 0-based. `ENV` writes affect the current session. HTTP response
+headers are exposed with lower-case names.
+
+### HTTP
+
+```basic
+DIM r = URL.GET("https://example.com")
+PRINT r.status          ' 200
+PRINT r.ok              ' TRUE
+PRINT r.body
+FOR EACH name IN r.headers.KEYS()
+    PRINT "${name}: ${r.headers[name]}"
+NEXT name
+
+DIM resp = URL.POST("https://example.org/api", "{\"x\": 1}")
+URL.DOWNLOAD("https://example.org/img.png", "img.png")
+```
+
+Responses are DICTs with `status`, `ok`, `headers` and `body`. TLS (https)
+is supported through the standard library.
+
+### Database (SQLite)
+
+```basic
+DIM db = DATABASE.OPEN("students.db")
+
+db.EXEC("CREATE TABLE students (id INTEGER, name TEXT)")
+db.EXEC("INSERT INTO students VALUES (?, ?)", [1, "Anika"])
+
+DIM rows = db.QUERY("SELECT * FROM students ORDER BY id")
+FOR EACH row IN rows
+    PRINT "${row.id}: ${row.name}"
+NEXT row
+
+db.BEGIN()
+db.ROLLBACK()   ' or db.COMMIT()
+db.CLOSE()
+```
+
+Parameterized queries are mandatory style: `?` placeholders bind LIST
+arguments (or separate arguments). Rows come back as DICTs keyed by column
+name. The SQLite amalgamation is vendored in `vendor/sqlite` and compiled
+into the interpreter (builds link libc).
+
+### File handles
+
+```basic
+DIM out = FILE.OPEN("log.txt", "write")   ' read | write | append
+out.WRITELINE("entry")
+out.CLOSE()
+
+DIM src = FILE.OPEN("log.txt")
+WHILE NOT src.EOF
+    PRINT src.READLINE()
+WEND
+src.CLOSE()
+```
+
+### GUI (console runtime)
+
+The declarative GUI API runs on a console form runtime: controls are laid
+out automatically in source order, prompts read from the console, and
+button handlers run when the button is reached. Control state is read and
+written through `.TEXT`, `.VALUE`, `.CHECKED` and `.ITEMS`.
+
+```basic
+WINDOW "Student Registration"
+
+GUI.VERTICAL
+    GUI.LABEL "Student Registration"
+    GUI.TEXTBOX name, "Enter name"
+    GUI.NUMBERBOX age, "Enter age"
+    GUI.DROPDOWN grade, ["A", "B", "C"]
+    GUI.CHECKBOX active, "Active?"
+    GUI.BUTTON "Save", SaveStudent
+    GUI.LABEL status
+GUI.END
+
+SUB SaveStudent()
+    IF name.TEXT = "" THEN
+        COLOR RED
+        status.TEXT = "Please enter a name"
+        COLOR RESET
+        RETURN
+    END IF
+    COLOR GREEN
+    status.TEXT = "Student saved: ${name.TEXT}, age ${age.VALUE}"
+    COLOR RESET
+END SUB
+```
+
+`PANEL`, `TABS` and `MENU` parse as containers/no-ops in this runtime. A
+native windowing backend remains a roadmap item.
 
 ### Modules and includes
 
@@ -210,13 +303,10 @@ Circular includes are detected; duplicate includes are loaded once.
 
 ## Not yet implemented
 
-The spec (v0.6) lists these; they return clear "not implemented" errors today
-and are the planned next milestones:
-
-- Declarative GUI (`WINDOW`, `GUI.*`) — parsed and skipped with a notice
-- HTTP (`URL.*`) and SQLite (`DATABASE.*`)
 - Bytecode compiler + VM (currently a tree-walking interpreter)
 - Full static type checker (declared types are checked dynamically)
+- Native (windowing) GUI backend — GUI currently runs on the console form
+  runtime described above
 - `DATE`/`TIME` literal types beyond the namespace functions
 
 ## Project layout
@@ -236,6 +326,8 @@ qbz/
 │   └── runtime/
 │       ├── builtins.zig  standard library namespaces
 │       ├── console.zig   console/colour abstraction
+│       ├── http.zig      HTTP client (std.http based, 0.13/0.14)
+│       ├── database.zig  SQLite bindings (vendored amalgamation)
 │       └── json.zig      JSON parser/stringifier
 ├── examples/
 └── tests/run_tests.sh

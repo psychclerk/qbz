@@ -78,6 +78,22 @@ pub const SelectCase = struct {
     body: []const Stmt,
 };
 
+pub const GuiControlKind = enum { label, textbox, numberbox, checkbox, radiobutton, dropdown, listbox, table, statusbar };
+
+pub const ControlDecl = struct {
+    kind: GuiControlKind,
+    name: []const u8,
+    arg: ?*const Expr = null,
+    line: u32,
+};
+
+pub const GuiItem = union(enum) {
+    vertical: []const Stmt,
+    label: *const Expr,
+    control: ControlDecl,
+    button: struct { text: *const Expr, handler: []const u8, line: u32 },
+};
+
 pub const Stmt = union(enum) {
     dim: Decl,
     let_stmt: Decl,
@@ -107,7 +123,7 @@ pub const Stmt = union(enum) {
     include_stmt: struct { path: []const u8, line: u32 },
     shell_stmt: struct { cmd: *const Expr, wait: bool, line: u32 },
     window_stmt: struct { title: []const u8 },
-    gui_block,
+    gui_block: GuiItem,
     expr_stmt: *const Expr,
 };
 

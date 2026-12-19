@@ -283,10 +283,8 @@ pub const Interp = struct {
                     const text = try self.formatValue(v);
                     try self.writeOut(text);
                 }
-                const line = self.stdin.readUntilDelimiterOrEofAlloc(self.alloc, '\n', 1 << 20) catch null;
-                const raw = line orelse "";
-                const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-                const parsed = parseInputValue(trimmed);
+                const raw = self.readLine();
+                const parsed = parseInputValue(raw);
                 if (!scope.setExisting(inp.var_name, parsed)) {
                     try scope.declare(inp.var_name, parsed);
                 }
@@ -324,8 +322,134 @@ pub const Interp = struct {
                 if (v != .string) return self.throwErr("SHELL requires a command STRING", sh.line);
                 _ = try builtins.shellExec(self, v.string);
             },
-            .window_stmt, .gui_block => self.noteGui(),
+            .window_stmt => |w| {
+                try self.writeOut(try std.fmt.allocPrint(self.alloc, "\n=== {s} ===\n", .{w.title}));
+            },
+            .gui_block => |item| try self.execGuiItem(item, scope),
             .expr_stmt => |e| _ = try self.eval(e, scope),
+        }
+    }
+
+    fn readLine(self: *Interp) []const u8 {
+        const line = self.stdin.readUntilDelimiterOrEofAlloc(self.alloc, '\n', 1 << 20) catch null;
+        return std.mem.trim(u8, line orelse "", " \t\r\n");
+    }
+
+    fn execGuiItem(self: *Interp, item: ast.GuiItem, scope: *Scope) anyerror!void {
+        switch (item) {
+            .vertical => |children| try self.execStmts(children, scope),
+            .label => |e| {
+                if (e.* == .ident) {
+                    if (scope.get(e.ident)) |v| {
+                        if (v == .control) {
+                            try self.writeOut(v.control.text);
+                            try self.writeOut("\n");
+                            return;
+                        }
+                    }
+                }
+                const v = try self.eval(e, scope);
+                try self.writeOut(try self.formatValue(v));
+                try self.writeOut("\n");
+            },
+            .control => |cd| try self.guiControl(cd, scope),
+            .button => |b| {
+                const text_v = try self.eval(b.text, scope);
+                const label = try self.formatValue(text_v);
+                try self.writeOut(try std.fmt.allocPrint(self.alloc, "[{s}] press ENTER: ", .{label}));
+                _ = self.readLine();
+                const f = self.funcs.get(b.handler) orelse
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown handler SUB '{s}'", .{b.handler}), b.line);
+                _ = try self.callFunc(f, &.{}, null, scope);
+                var it = self.globals.vars.iterator();
+                while (it.next()) |entry| {
+                    const v = entry.value_ptr.*;
+                    if (v == .control and (v.control.kind == .label or v.control.kind == .statusbar)) {
+                        if (v.control.text.len > 0) {
+                            try self.writeOut(v.control.text);
+                            try self.writeOut("\n");
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    fn guiControl(self: *Interp, cd: ast.ControlDecl, scope: *Scope) !void {
+        const ctrl = try self.alloc.create(value.Control);
+        ctrl.* = .{ .kind = switch (cd.kind) {
+            .label => .label,
+            .textbox => .textbox,
+            .numberbox => .numberbox,
+            .checkbox => .checkbox,
+            .radiobutton => .radiobutton,
+            .dropdown => .dropdown,
+            .listbox => .listbox,
+            .table => .table,
+            .statusbar => .statusbar,
+        }, .name = cd.name };
+        const ctrl_v = Value{ .control = ctrl };
+        if (!scope.setExisting(cd.name, ctrl_v)) {
+            try scope.declare(cd.name, ctrl_v);
+        }
+
+        switch (cd.kind) {
+            .label => {},
+            .textbox, .numberbox => {
+                var prompt: []const u8 = cd.name;
+                if (cd.arg) |pe| {
+                    const pv = try self.eval(pe, scope);
+                    prompt = try self.formatValue(pv);
+                }
+                ctrl.prompt = prompt;
+                try self.writeOut(try std.fmt.allocPrint(self.alloc, "{s}: ", .{prompt}));
+                const input = self.readLine();
+                ctrl.text = input;
+                if (cd.kind == .numberbox) {
+                    if (input.len > 0) {
+                        ctrl.number = std.fmt.parseFloat(f64, input) catch
+                            return self.throwErr(try std.fmt.allocPrint(self.alloc, "'{s}' is not a number", .{input}), cd.line);
+                    }
+                }
+            },
+            .checkbox => {
+                var prompt: []const u8 = cd.name;
+                if (cd.arg) |pe| {
+                    const pv = try self.eval(pe, scope);
+                    prompt = try self.formatValue(pv);
+                }
+                ctrl.prompt = prompt;
+                try self.writeOut(try std.fmt.allocPrint(self.alloc, "{s} (y/n): ", .{prompt}));
+                const input = self.readLine();
+                const lower = try std.ascii.allocLowerString(self.alloc, input);
+                ctrl.checked = std.mem.eql(u8, lower, "y") or std.mem.eql(u8, lower, "yes") or std.mem.eql(u8, lower, "true");
+            },
+            .dropdown, .listbox, .radiobutton => {
+                const items_e = cd.arg orelse
+                    return self.throwErr(try std.fmt.allocPrint(self.alloc, "GUI.{s} needs a list of items", .{@tagName(cd.kind)}), cd.line);
+                const lv = try self.eval(items_e, scope);
+                if (lv != .list) return self.throwErr("GUI list of items must be a LIST", cd.line);
+                ctrl.items = lv.list;
+                for (lv.list.items.items, 1..) |item, i| {
+                    try self.writeOut(try std.fmt.allocPrint(self.alloc, "  {d}. {s}\n", .{ i, try self.formatValue(item) }));
+                }
+                try self.writeOut(try std.fmt.allocPrint(self.alloc, "{s} (1-{d}): ", .{ cd.name, lv.list.items.items.len }));
+                const input = self.readLine();
+                const idx = std.fmt.parseInt(usize, input, 10) catch 0;
+                if (idx < 1 or idx > lv.list.items.items.len)
+                    return self.throwErr("selection out of range", cd.line);
+                ctrl.text = try self.formatValue(lv.list.items.items[idx - 1]);
+            },
+            .table => {
+                const data_e = cd.arg orelse return self.throwErr("GUI.TABLE needs a LIST of rows", cd.line);
+                const dv = try self.eval(data_e, scope);
+                if (dv != .list) return self.throwErr("GUI.TABLE data must be a LIST", cd.line);
+                for (dv.list.items.items) |row| {
+                    try self.writeOut(try self.formatValue(row));
+                    try self.writeOut("\n");
+                }
+            },
+            .statusbar => {},
         }
     }
 
@@ -339,13 +463,6 @@ pub const Interp = struct {
         if (d.ty) |ty| try self.checkType(ty, v, d.line);
         if (is_const) try scope.consts.put(d.name, {});
         try scope.declare(d.name, v);
-    }
-
-    fn noteGui(self: *Interp) void {
-        if (!self.gui_noted) {
-            self.gui_noted = true;
-            self.writeOut("Note: declarative GUI is not available in this build; GUI statements are skipped.\n") catch {};
-        }
     }
 
     fn execColor(self: *Interp, fg_e: ?*const ast.Expr, bg_e: ?*const ast.Expr, reset: bool, scope: *Scope) !void {
@@ -405,6 +522,7 @@ pub const Interp = struct {
             .dict => std.mem.eql(u8, ty, "dict"),
             .nul => true,
             .instance => std.mem.eql(u8, ty, "object"),
+            .file, .db, .control => true,
             .date, .time => true,
         };
         if (!ok) {
@@ -436,10 +554,45 @@ pub const Interp = struct {
                 try scope.declare(name, v);
             },
             .member => |m| {
-                const obj = try self.eval(m.obj, scope);
+                const obj = blk: {
+                    if (m.obj.* == .ident) {
+                        if (scope.get(m.obj.ident)) |ov| break :blk ov;
+                        if (self.self_obj) |inst| {
+                            if (inst.fields.map.get(m.obj.ident)) |ov| break :blk ov;
+                        }
+                        // Writing to an undeclared <name>.<MEMBER> implicitly
+                        // creates a GUI label control (dynamic status pattern).
+                        const ctrl = try self.alloc.create(value.Control);
+                        ctrl.* = .{ .kind = .label, .name = m.obj.ident };
+                        const cv = Value{ .control = ctrl };
+                        if (!self.globals.setExisting(m.obj.ident, cv)) {
+                            try self.globals.declare(m.obj.ident, cv);
+                        }
+                        break :blk cv;
+                    }
+                    break :blk try self.eval(m.obj, scope);
+                };
                 switch (obj) {
                     .dict => |d| try d.map.put(try self.alloc.dupe(u8, m.name), v),
                     .instance => |inst| try inst.fields.map.put(try self.alloc.dupe(u8, m.name), v),
+                    .control => |ctrl| {
+                        if (std.mem.eql(u8, m.name, "text")) {
+                            ctrl.text = try self.formatValue(v);
+                            return;
+                        }
+                        if (std.mem.eql(u8, m.name, "value")) {
+                            if (!v.isNumber()) return self.throwErr("control VALUE must be a number", line);
+                            ctrl.number = v.asFloat();
+                            ctrl.text = try self.formatValue(v);
+                            return;
+                        }
+                        if (std.mem.eql(u8, m.name, "checked")) {
+                            if (v != .boolean) return self.throwErr("control CHECKED must be TRUE or FALSE", line);
+                            ctrl.checked = v.boolean;
+                            return;
+                        }
+                        return self.throwErr(try std.fmt.allocPrint(self.alloc, "cannot set member '{s}' on a GUI control", .{m.name}), line);
+                    },
                     else => return self.throwErr("can only assign to DICT keys and object fields", line),
                 }
             },
@@ -630,6 +783,28 @@ pub const Interp = struct {
                 if (inst.fields.map.get(name)) |v| return v;
                 return self.throwErr(try std.fmt.allocPrint(self.alloc, "no field '{s}' in class {s}", .{ name, inst.class.name }), line);
             },
+            .control => |ctrl| {
+                if (std.mem.eql(u8, name, "text")) return Value{ .string = ctrl.text };
+                if (std.mem.eql(u8, name, "value")) {
+                    if (@floor(ctrl.number) == ctrl.number and @abs(ctrl.number) < 9.007199254740992e15) {
+                        return Value{ .integer = @intFromFloat(ctrl.number) };
+                    }
+                    return Value{ .float = ctrl.number };
+                }
+                if (std.mem.eql(u8, name, "checked")) return Value{ .boolean = ctrl.checked };
+                if (std.mem.eql(u8, name, "items")) {
+                    const l = ListVal.create(self.alloc) catch return error.OutOfMemory;
+                    if (ctrl.items) |items| try l.items.appendSlice(items.items.items);
+                    return Value{ .list = l };
+                }
+                if (std.mem.eql(u8, name, "prompt")) return Value{ .string = ctrl.prompt };
+                if (std.mem.eql(u8, name, "name")) return Value{ .string = ctrl.name };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "no member '{s}' on a GUI control", .{name}), line);
+            },
+            .file => |fh| {
+                if (std.mem.eql(u8, name, "eof")) return Value{ .boolean = fh.eof };
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "no member '{s}' on a file handle", .{name}), line);
+            },
             else => return self.throwErr("member access requires DICT, LIST, STRING or OBJECT", line),
         }
     }
@@ -800,8 +975,121 @@ pub const Interp = struct {
                 }
                 return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown method '{s}' in class {s}", .{ name, inst.class.name }), line);
             },
+            .file => |fh| {
+                const argv = try self.evalArgValues(args, scope);
+                if (!fh.open) return self.throwErr("file handle is closed", line);
+                if (std.mem.eql(u8, name, "readline")) {
+                    if (!fh.read_mode) return self.throwErr("file not open for reading", line);
+                    const raw = fh.file.reader().readUntilDelimiterOrEofAlloc(self.alloc, '\n', 1 << 24) catch
+                        return self.throwErr("read error", line);
+                    if (raw) |data| {
+                        const pos = fh.file.getPos() catch 0;
+                        const size = fh.file.getEndPos() catch 0;
+                        if (pos >= size) fh.eof = true;
+                        return Value{ .string = std.mem.trimRight(u8, data, "\r\n") };
+                    }
+                    fh.eof = true;
+                    return Value.nul;
+                }
+                if (std.mem.eql(u8, name, "readall")) {
+                    if (!fh.read_mode) return self.throwErr("file not open for reading", line);
+                    const data = fh.file.readToEndAlloc(self.alloc, 256 * 1024 * 1024) catch
+                        return self.throwErr("read error", line);
+                    return Value{ .string = data };
+                }
+                if (std.mem.eql(u8, name, "writeline")) {
+                    if (argv.len != 1) return self.throwErr("WRITELINE takes one argument", line);
+                    const text = try self.formatValue(argv[0]);
+                    fh.file.writeAll(text) catch return self.throwErr("write error", line);
+                    fh.file.writeAll("\n") catch return self.throwErr("write error", line);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "write")) {
+                    if (argv.len != 1) return self.throwErr("WRITE takes one argument", line);
+                    const text = try self.formatValue(argv[0]);
+                    fh.file.writeAll(text) catch return self.throwErr("write error", line);
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "flush")) {
+                    fh.file.sync() catch {};
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "close")) {
+                    fh.file.close();
+                    fh.open = false;
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "eof")) {
+                    return Value{ .boolean = fh.eof };
+                }
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown file method '{s}'", .{name}), line);
+            },
+            .db => |dh| {
+                const argv = try self.evalArgValues(args, scope);
+                if (std.mem.eql(u8, name, "exec")) {
+                    if (!dh.open) return self.throwErr("database is closed", line);
+                    if (argv.len < 1 or argv[0] != .string) return self.throwErr("EXEC requires an SQL string", line);
+                    const params = try self.sqlParams(argv[1..], line);
+                    const changed = db_exec(dh, argv[0].string, params) catch |e| {
+                        return self.dbError(dh, e, line);
+                    };
+                    return Value{ .integer = changed };
+                }
+                if (std.mem.eql(u8, name, "query")) {
+                    if (!dh.open) return self.throwErr("database is closed", line);
+                    if (argv.len < 1 or argv[0] != .string) return self.throwErr("QUERY requires an SQL string", line);
+                    const params = try self.sqlParams(argv[1..], line);
+                    return db_query(self.alloc, dh, argv[0].string, params) catch |e| {
+                        return self.dbError(dh, e, line);
+                    };
+                }
+                if (std.mem.eql(u8, name, "begin")) {
+                    return self.dbSimple(dh, "BEGIN", line);
+                }
+                if (std.mem.eql(u8, name, "commit")) {
+                    return self.dbSimple(dh, "COMMIT", line);
+                }
+                if (std.mem.eql(u8, name, "rollback")) {
+                    return self.dbSimple(dh, "ROLLBACK", line);
+                }
+                if (std.mem.eql(u8, name, "close")) {
+                    if (dh.open) {
+                        db_close(dh);
+                    }
+                    return .nul;
+                }
+                if (std.mem.eql(u8, name, "lasterror")) {
+                    return Value{ .string = db_lastError(dh) };
+                }
+                return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown database method '{s}'", .{name}), line);
+            },
+            .control => return self.throwErr(try std.fmt.allocPrint(self.alloc, "unknown control method '{s}'", .{name}), line),
             else => return self.throwErr("this value has no methods", line),
         }
+    }
+
+    fn sqlParams(self: *Interp, argv: []Value, line: u32) ![]Value {
+        if (argv.len == 0) return &.{};
+        if (argv.len == 1 and argv[0] == .list) return argv[0].list.items.items;
+        for (argv) |a| {
+            if (a == .list) return self.throwErr("pass parameters either as one LIST or as separate arguments", line);
+        }
+        return argv;
+    }
+
+    fn dbError(self: *Interp, dh: *value.DbHandle, e: anyerror, line: u32) !Value {
+        const detail = switch (e) {
+            error.SqlPrepare, error.SqlStep => db_lastError(dh),
+            else => @errorName(e),
+        };
+        return self.throwErr(try std.fmt.allocPrint(self.alloc, "database error: {s}", .{detail}), line);
+    }
+
+    fn dbSimple(self: *Interp, dh: *value.DbHandle, sql: []const u8, line: u32) !Value {
+        _ = db_exec(dh, sql, &.{}) catch |e| {
+            return self.dbError(dh, e, line);
+        };
+        return .nul;
     }
 
     pub fn callFunc(self: *Interp, f: *const ast.FuncDef, args: []const ast.Arg, inst: ?*Instance, caller_scope: *Scope) anyerror!Value {
@@ -1080,6 +1368,9 @@ pub const Interp = struct {
                 break :blk out.items;
             },
             .instance => |inst| try std.fmt.allocPrint(self.alloc, "<{s}>", .{inst.class.name}),
+            .file => "<FILE>",
+            .db => "<DATABASE>",
+            .control => |ctrl| ctrl.text,
             .date => |d| try std.fmt.allocPrint(self.alloc, "{d:0>4}-{d:0>2}-{d:0>2}", .{ @as(u32, @intCast(d.year)), d.month, d.day }),
             .time => |t| try std.fmt.allocPrint(self.alloc, "{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second }),
         };
@@ -1169,3 +1460,9 @@ pub const namespaces = struct {
         return false;
     }
 };
+
+const database = @import("runtime/database.zig");
+const db_exec = database.exec;
+const db_query = database.query;
+const db_close = database.close;
+const db_lastError = database.lastError;

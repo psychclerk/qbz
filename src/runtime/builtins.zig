@@ -3,6 +3,8 @@ const interp_mod = @import("../interp.zig");
 const value = @import("../value.zig");
 const json = @import("json.zig");
 const console = @import("console.zig");
+const http = @import("http.zig");
+const database = @import("database.zig");
 
 const Interp = interp_mod.Interp;
 const Rand = if (@hasDecl(std, "Random")) std.Random else std.rand;
@@ -72,10 +74,16 @@ const Builtin = enum {
     csv_write,
     shell_output,
     shell_run,
-    url_not_implemented,
-    http_not_implemented,
-    database_not_implemented,
-    gui_not_implemented,
+    url_get,
+    url_post,
+    url_put,
+    url_delete,
+    url_encode,
+    url_decode,
+    url_parse,
+    url_download,
+    database_open,
+    file_open,
 };
 
 const BuiltinEntry = struct { name: []const u8, id: Builtin };
@@ -142,18 +150,17 @@ const builtin_table = [_]BuiltinEntry{
     .{ .name = "csv.write", .id = .csv_write },
     .{ .name = "shell.output", .id = .shell_output },
     .{ .name = "shell.run", .id = .shell_run },
-    .{ .name = "url.get", .id = .url_not_implemented },
-    .{ .name = "url.post", .id = .url_not_implemented },
-    .{ .name = "url.put", .id = .url_not_implemented },
-    .{ .name = "url.delete", .id = .url_not_implemented },
-    .{ .name = "url.encode", .id = .url_not_implemented },
-    .{ .name = "url.decode", .id = .url_not_implemented },
-    .{ .name = "url.parse", .id = .url_not_implemented },
-    .{ .name = "url.download", .id = .url_not_implemented },
-    .{ .name = "http.get", .id = .http_not_implemented },
-    .{ .name = "database.open", .id = .database_not_implemented },
-    .{ .name = "gui.vertical", .id = .gui_not_implemented },
-};
+    .{ .name = "url.get", .id = .url_get },
+    .{ .name = "url.post", .id = .url_post },
+    .{ .name = "url.put", .id = .url_put },
+    .{ .name = "url.delete", .id = .url_delete },
+    .{ .name = "url.encode", .id = .url_encode },
+    .{ .name = "url.decode", .id = .url_decode },
+    .{ .name = "url.parse", .id = .url_parse },
+    .{ .name = "url.download", .id = .url_download },
+    .{ .name = "database.open", .id = .database_open },
+    .{ .name = "file.open", .id = .file_open },
+                                    };
 
 fn lookupBuiltin(name: []const u8) ?Builtin {
     for (builtin_table) |e| {
@@ -405,8 +412,10 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
         },
         .file_delete => blk: {
             const path = try wantStr(it, args, 0, "FILE.DELETE");
-            std.fs.cwd().deleteFile(path) catch
-                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot delete file '{s}'", .{path}), 0);
+            std.fs.cwd().deleteFile(path) catch |e| switch (e) {
+                error.FileNotFound => break :blk Value.nul,
+                else => break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot delete file '{s}'", .{path}), 0),
+            };
             break :blk Value.nul;
         },
         .file_copy => blk: {
@@ -501,10 +510,91 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
             const cmd = try wantStr(it, args, 0, "SHELL.RUN");
             break :blk try runShell(it, cmd, false);
         },
-        .url_not_implemented => it.throwErr(try std.fmt.allocPrint(it.alloc, "{s} is not implemented in this version (planned: HTTP module)", .{std.ascii.allocUpperString(it.alloc, name) catch name}), 0),
-        .http_not_implemented => it.throwErr("HTTP is not implemented in this version", 0),
-        .database_not_implemented => it.throwErr("DATABASE (SQLite) is not implemented in this version", 0),
-        .gui_not_implemented => it.throwErr("GUI is not available in this build", 0),
+        .url_get, .url_post, .url_put, .url_delete => blk: {
+            const method = switch (b) {
+                .url_get => "GET",
+                .url_post => "POST",
+                .url_put => "PUT",
+                else => "DELETE",
+            };
+            const url = try wantStr(it, args, 0, "URL");
+            var payload: ?[]const u8 = null;
+            if (args.len > 1) {
+                const pv = args[1];
+                payload = if (pv == .string) pv.string else try json.stringify(it.alloc, pv);
+            }
+            const resp = http.request(it.alloc, method, url, payload) catch |e| {
+                const detail: []const u8 = switch (e) {
+                    error.BadUrl => "invalid URL",
+                    error.BadMethod => "invalid HTTP method",
+                    error.UnknownHostName => "unknown host",
+                    else => @errorName(e),
+                };
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "request failed: {s}", .{detail}), 0);
+            };
+            break :blk try http.responseToValue(it.alloc, resp);
+        },
+        .url_encode => blk: {
+            const text = try wantStr(it, args, 0, "URL.ENCODE");
+            break :blk Value{ .string = try http.percentEncode(it.alloc, text) };
+        },
+        .url_decode => blk: {
+            const text = try wantStr(it, args, 0, "URL.DECODE");
+            break :blk Value{ .string = try http.percentDecode(it.alloc, text) };
+        },
+        .url_parse => blk: {
+            const url = try wantStr(it, args, 0, "URL.PARSE");
+            const parts = http.parseUrl(url) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "invalid URL '{s}'", .{url}), 0);
+            const d = try DictVal.create(it.alloc);
+            try d.map.put("scheme", .{ .string = parts.scheme });
+            try d.map.put("host", .{ .string = parts.host });
+            try d.map.put("port", .{ .integer = parts.port });
+            try d.map.put("path", .{ .string = parts.path });
+            try d.map.put("query", .{ .string = parts.query });
+            break :blk Value{ .dict = d };
+        },
+        .url_download => blk: {
+            const url = try wantStr(it, args, 0, "URL.DOWNLOAD");
+            const path = try wantStr(it, args, 1, "URL.DOWNLOAD");
+            const resp = http.request(it.alloc, "GET", url, null) catch |e|
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "download failed: {s}", .{@errorName(e)}), 0);
+            writeTextFile(path, resp.body) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
+            break :blk Value{ .integer = @intCast(resp.body.len) };
+        },
+        .database_open => blk: {
+            const path = try wantStr(it, args, 0, "DATABASE.OPEN");
+            const handle = database.open(it.alloc, path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open database '{s}'", .{path}), 0);
+            break :blk Value{ .db = handle };
+        },
+        .file_open => blk: {
+            const path = try wantStr(it, args, 0, "FILE.OPEN");
+            var mode: []const u8 = "read";
+            if (args.len > 1) mode = try wantStr(it, args, 1, "FILE.OPEN");
+            var handle: *value.FileHandle = undefined;
+            if (std.ascii.eqlIgnoreCase(mode, "read")) {
+                const f = std.fs.cwd().openFile(path, .{}) catch
+                    break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open '{s}' for reading", .{path}), 0);
+                handle = try it.alloc.create(value.FileHandle);
+                handle.* = .{ .file = f, .read_mode = true };
+            } else if (std.ascii.eqlIgnoreCase(mode, "append")) {
+                const f = std.fs.cwd().openFile(path, .{ .mode = .write_only }) catch
+                    break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open '{s}' for appending", .{path}), 0);
+                f.seekFromEnd(0) catch {};
+                handle = try it.alloc.create(value.FileHandle);
+                handle.* = .{ .file = f, .read_mode = false };
+            } else if (std.ascii.eqlIgnoreCase(mode, "write")) {
+                const f = std.fs.cwd().createFile(path, .{}) catch
+                    break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open '{s}' for writing", .{path}), 0);
+                handle = try it.alloc.create(value.FileHandle);
+                handle.* = .{ .file = f, .read_mode = false };
+            } else {
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "unknown FILE.OPEN mode '{s}' (read, write, append)", .{mode}), 0);
+            }
+            break :blk Value{ .file = handle };
+        },
     };
 }
 

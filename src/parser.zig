@@ -219,7 +219,8 @@ pub const Parser = struct {
                 _ = self.next();
                 _ = try self.expectIdent("a module name after IMPORT");
                 try self.expectLineEnd();
-                return .gui_block; // IMPORT is a no-op: namespaces are always available
+                // IMPORT is a no-op: standard namespaces are always available.
+                return .{ .include_stmt = .{ .path = "", .line = self.peek().line } };
             },
             .kw_shell => {
                 _ = self.next();
@@ -605,27 +606,91 @@ pub const Parser = struct {
     }
 
     fn parseGuiBlock(self: *Parser) anyerror!ast.Stmt {
-        // GUI blocks are parsed and skipped (declarative GUI is a later milestone).
-        _ = self.next(); // gui
+        const line = self.peek().line;
+        _ = try self.expect(.kw_gui, "GUI");
         _ = try self.expect(.dot, "'.' after GUI");
-        _ = try self.expectIdent("a GUI instruction");
-        // skip until a line consisting of GUI.END at depth zero
-        while (!self.at(.eof)) {
-            if (self.at(.kw_gui) and self.peekAt(1).kind == .dot and self.peekAt(2).kind == .kw_end) {
-                _ = self.next();
-                _ = self.next();
-                _ = self.next();
-                try self.expectLineEnd();
-                return .gui_block;
-            }
-            if (self.at(.newline)) {
-                self.skipNewlines();
-                continue;
-            }
-            _ = self.next();
+        const kind = try self.expectIdent("a GUI statement");
+
+        if (std.mem.eql(u8, kind, "end")) {
+            self.fail("GUI.END without a matching GUI.VERTICAL");
+            return error.ParseFailed;
         }
-        self.fail("expected GUI.END");
-        return error.ParseFailed;
+
+        if (std.mem.eql(u8, kind, "vertical") or std.mem.eql(u8, kind, "panel") or std.mem.eql(u8, kind, "tabs")) {
+            try self.expectLineEnd();
+            var children = std.ArrayList(ast.Stmt).init(self.alloc);
+            self.skipNewlines();
+            while (!self.at(.eof)) {
+                if (self.isGuiEnd()) {
+                    _ = self.next();
+                    _ = self.next();
+                    _ = self.next();
+                    try self.expectLineEnd();
+                    break;
+                }
+                if (self.at(.newline)) {
+                    self.skipNewlines();
+                    continue;
+                }
+                const child = try self.parseGuiBlock();
+                try children.append(child);
+                self.skipNewlines();
+            }
+            return .{ .gui_block = .{ .vertical = children.items } };
+        }
+
+        if (std.mem.eql(u8, kind, "label")) {
+            // GUI.LABEL <expr> renders text; GUI.LABEL <name> declares a
+            // label control whose .TEXT can be set from handlers.
+            if (self.at(.ident)) {
+                const name = self.next().text;
+                try self.expectLineEnd();
+                return .{ .gui_block = .{ .control = .{ .kind = .label, .name = name, .arg = null, .line = line } } };
+            }
+            const e = try self.parseExpression();
+            try self.expectLineEnd();
+            return .{ .gui_block = .{ .label = e } };
+        }
+
+        if (std.mem.eql(u8, kind, "button")) {
+            const text = try self.parseExpression();
+            _ = try self.expect(.comma, "',' then handler name after BUTTON text");
+            const handler = try self.expectIdent("a SUB name as button handler");
+            try self.expectLineEnd();
+            return .{ .gui_block = .{ .button = .{ .text = text, .handler = handler, .line = line } } };
+        }
+
+        if (std.mem.eql(u8, kind, "menu")) {
+            while (!self.at(.newline) and !self.at(.eof)) _ = self.next();
+            try self.expectLineEnd();
+            return .{ .gui_block = .{ .vertical = &.{} } };
+        }
+
+        const ck: ast.GuiControlKind = blk: {
+            if (std.mem.eql(u8, kind, "textbox")) break :blk .textbox;
+            if (std.mem.eql(u8, kind, "numberbox")) break :blk .numberbox;
+            if (std.mem.eql(u8, kind, "checkbox")) break :blk .checkbox;
+            if (std.mem.eql(u8, kind, "radiobutton")) break :blk .radiobutton;
+            if (std.mem.eql(u8, kind, "dropdown")) break :blk .dropdown;
+            if (std.mem.eql(u8, kind, "listbox")) break :blk .listbox;
+            if (std.mem.eql(u8, kind, "table")) break :blk .table;
+            if (std.mem.eql(u8, kind, "statusbar")) break :blk .statusbar;
+            self.fail(try std.fmt.allocPrint(self.alloc, "unknown GUI control '{s}'", .{kind}));
+            return error.ParseFailed;
+        };
+
+        const name = try self.expectIdent("a control variable name");
+        var arg: ?*const ast.Expr = null;
+        if (self.at(.comma)) {
+            _ = self.next();
+            arg = try self.parseExpression();
+        }
+        try self.expectLineEnd();
+        return .{ .gui_block = .{ .control = .{ .kind = ck, .name = name, .arg = arg, .line = line } } };
+    }
+
+    fn isGuiEnd(self: *Parser) bool {
+        return self.at(.kw_gui) and self.peekAt(1).kind == .dot and self.peekAt(2).kind == .kw_end;
     }
 
     fn parseExprStatement(self: *Parser) anyerror!ast.Stmt {
@@ -766,8 +831,13 @@ pub const Parser = struct {
             if (self.at(.dot)) {
                 _ = self.next();
                 const line = self.peek().line;
-                const name = try self.expectIdent("a member name after '.'");
-                e = try self.makeExpr(.{ .member = .{ .obj = e, .name = name, .line = line } });
+                const nt = self.peek();
+                if (nt.kind != .ident and nt.kind != .kw_parse) {
+                    self.fail("expected a member name after '.'");
+                    return error.ParseFailed;
+                }
+                _ = self.next();
+                e = try self.makeExpr(.{ .member = .{ .obj = e, .name = nt.text, .line = line } });
                 continue;
             }
             if (self.at(.lbracket)) {
