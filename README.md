@@ -12,6 +12,22 @@ interpreter (bytecode VM planned).
 
 ## Quick start
 
+A complete **Rust implementation with an egui GUI** lives in
+[`rust/`](rust/) — same language, same examples, same standard library,
+native egui rendering on desktop platforms:
+
+```bash
+cd rust
+cargo build --release          # rust/target/release/qbz
+cargo test                     # 25 language tests
+./run_tests.sh                 # unit tests + every example
+```
+
+On machines without a display (or with `QBZ_CONSOLE=1`) GUI forms fall
+back to the console form runtime, which is what the test suite uses.
+The original Zig implementation below is kept in `src/` for reference.
+
+
 ```bash
 zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/qbz run examples/hello.bas
@@ -226,6 +242,23 @@ URL.DOWNLOAD("https://example.org/img.png", "img.png")
 
 Responses are DICTs with `status`, `ok`, `headers` and `body`. TLS (https)
 is supported through the standard library.
+
+### Directories
+
+```basic
+PRINT DIR.CWD()
+DIR.CHANGE("data")          ' change process working directory
+DIR.CREATE("logs/archive")  ' creates parents
+IF DIR.EXISTS("logs") THEN
+    DIM names = DIR.LIST("logs")   ' sorted LIST of entry names
+END IF
+DIR.DELETE("logs/archive")  ' removes an empty directory
+PRINT DIR.HOME()
+PRINT DIR.TEMP()
+```
+
+Missing directories report errors; `DIR.DELETE` of an absent directory is
+a no-op.
 
 ### Database (SQLite)
 

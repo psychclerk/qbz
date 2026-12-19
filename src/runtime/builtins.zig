@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const interp_mod = @import("../interp.zig");
 const value = @import("../value.zig");
 const json = @import("json.zig");
@@ -84,6 +85,14 @@ const Builtin = enum {
     url_download,
     database_open,
     file_open,
+    dir_cwd,
+    dir_change,
+    dir_create,
+    dir_delete,
+    dir_exists,
+    dir_list,
+    dir_home,
+    dir_temp,
 };
 
 const BuiltinEntry = struct { name: []const u8, id: Builtin };
@@ -160,6 +169,14 @@ const builtin_table = [_]BuiltinEntry{
     .{ .name = "url.download", .id = .url_download },
     .{ .name = "database.open", .id = .database_open },
     .{ .name = "file.open", .id = .file_open },
+    .{ .name = "dir.cwd", .id = .dir_cwd },
+    .{ .name = "dir.change", .id = .dir_change },
+    .{ .name = "dir.create", .id = .dir_create },
+    .{ .name = "dir.delete", .id = .dir_delete },
+    .{ .name = "dir.exists", .id = .dir_exists },
+    .{ .name = "dir.list", .id = .dir_list },
+    .{ .name = "dir.home", .id = .dir_home },
+    .{ .name = "dir.temp", .id = .dir_temp },
                                     };
 
 fn lookupBuiltin(name: []const u8) ?Builtin {
@@ -575,6 +592,63 @@ pub fn call(it: *Interp, name: []const u8, args: []Value) anyerror!Value {
                 break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot write file '{s}'", .{path}), 0);
             break :blk Value{ .integer = @intCast(resp.body.len) };
         },
+        .dir_cwd => blk: {
+            const cwd = std.process.getCwdAlloc(it.alloc) catch
+                break :blk it.throwErr("cannot determine current directory", 0);
+            break :blk Value{ .string = cwd };
+        },
+        .dir_change => blk: {
+            const path = try wantStr(it, args, 0, "DIR.CHANGE");
+            std.process.changeCurDir(path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot change directory to '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .dir_create => blk: {
+            const path = try wantStr(it, args, 0, "DIR.CREATE");
+            std.fs.cwd().makePath(path) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot create directory '{s}'", .{path}), 0);
+            break :blk Value.nul;
+        },
+        .dir_delete => blk: {
+            const path = try wantStr(it, args, 0, "DIR.DELETE");
+            std.fs.cwd().deleteDir(path) catch |e| switch (e) {
+                error.FileNotFound => break :blk Value.nul,
+                else => break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot delete directory '{s}' (must be empty)", .{path}), 0),
+            };
+            break :blk Value.nul;
+        },
+        .dir_exists => blk: {
+            const path = try wantStr(it, args, 0, "DIR.EXISTS");
+            var dir = std.fs.cwd().openDir(path, .{}) catch break :blk Value{ .boolean = false };
+            dir.close();
+            break :blk Value{ .boolean = true };
+        },
+        .dir_list => blk: {
+            const path = try wantStr(it, args, 0, "DIR.LIST");
+            var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch
+                break :blk it.throwErr(try std.fmt.allocPrint(it.alloc, "cannot open directory '{s}'", .{path}), 0);
+            defer dir.close();
+            const l = try ListVal.create(it.alloc);
+            var iter = dir.iterate();
+            while (iter.next() catch null) |entry| {
+                try l.items.append(.{ .string = try it.alloc.dupe(u8, entry.name) });
+            }
+            std.mem.sort(Value, l.items.items, {}, valueLessThan);
+            break :blk Value{ .list = l };
+        },
+        .dir_home => blk: {
+            const home = std.process.getEnvVarOwned(it.alloc, "HOME") catch
+                std.process.getEnvVarOwned(it.alloc, "USERPROFILE") catch
+                break :blk it.throwErr("cannot determine the home directory", 0);
+            break :blk Value{ .string = home };
+        },
+        .dir_temp => blk: {
+            const tmp = std.process.getEnvVarOwned(it.alloc, "TMPDIR") catch
+                std.process.getEnvVarOwned(it.alloc, "TEMP") catch
+                std.process.getEnvVarOwned(it.alloc, "TMP") catch
+                (if (builtin.os.tag == .windows) "C:\\Windows\\Temp" else "/tmp");
+            break :blk Value{ .string = tmp };
+        },
         .database_open => blk: {
             const path = try wantStr(it, args, 0, "DATABASE.OPEN");
             const handle = database.open(it.alloc, path) catch
@@ -669,6 +743,12 @@ fn minMax(it: *Interp, args: []Value, is_min: bool) !Value {
         return Value{ .integer = i };
     }
     return Value{ .float = result };
+}
+
+fn valueLessThan(_: void, a: Value, b: Value) bool {
+    if (a == .string and b == .string) return std.mem.order(u8, a.string, b.string) == .lt;
+    if (a.isNumber() and b.isNumber()) return a.asFloat() < b.asFloat();
+    return false;
 }
 
 fn upperLower(it: *Interp, args: []Value, to_upper: bool) ![]const u8 {

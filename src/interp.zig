@@ -1860,7 +1860,7 @@ fn parseInputValue(raw: []const u8) Value {
 pub const namespaces = struct {
     const names = [_][]const u8{
         "string", "math", "date", "time", "rand", "timer", "env", "file", "json", "csv",
-        "shell",  "url",  "http", "database", "gui", "console",
+        "shell",  "url",  "http", "database", "gui", "console", "dir",
     };
 
     pub fn has(name: []const u8) bool {
